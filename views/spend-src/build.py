@@ -48,13 +48,14 @@ BUCKET_FIELDS = (
 )
 SPEED_TIERS = ("standard", "flex", "fast", "ultrafast", "unknown")
 SPEED_FIELDS = ("usd", "tokens", "requests", "premium_usd")
-ACCOUNT_PROVIDERS = {"Claude", "Codex", "Grok", "Kimi", "OpenRouter"}
-PUBLIC_PROVIDER_NAMES = {"Anthropic", "Codex", "Grok", "Grok Build", "Kimi", "OpenRouter", "Total"}
+ACCOUNT_PROVIDERS = {"Claude", "Codex", "Grok", "Kimi", "Google", "OpenRouter"}
+PUBLIC_PROVIDER_NAMES = {"Anthropic", "Codex", "Grok", "Grok Build", "Kimi", "Google", "OpenRouter", "Total"}
 METER_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 METER_IDS_BY_PROVIDER = {
     "Claude": {"session", "weekly_all", "weekly_fable"},
     "Codex": {"codex"},
     "Grok": {"session", "weekly_all"},
+    "Google": {"session", "weekly_all"},
 }
 MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:@+/-]{0,127}$")
 ISO_DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -350,7 +351,7 @@ def read_meters(db: Path, spend: dict[str, Any], now: dt.datetime) -> tuple[dict
             "FROM (SELECT provider, account, display, meter, used_percent, resets_at, observed_at, active, "
             "window_minutes, row_number() OVER (PARTITION BY provider, account, meter "
             "ORDER BY observed_at DESC) AS rn FROM samples "
-            "WHERE provider IN ('Claude', 'Codex', 'Grok', 'Kimi')) WHERE rn <= 4"
+            "WHERE provider IN ('Claude', 'Codex', 'Grok', 'Kimi', 'Google')) WHERE rn <= 4"
         ).fetchall()
     finally:
         connection.close()

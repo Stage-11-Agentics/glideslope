@@ -1,0 +1,12 @@
+#!/bin/sh
+# claude-as <account> [claude args...]: run Claude Code billed to <account> through its setup-token
+# (~/.claude/accounts/meter-tokens/<account>, minted with `claude setup-token`, 0600). Never prints the token.
+acct="$1"
+[ "$#" -gt 0 ] && shift
+f="$HOME/.claude/accounts/meter-tokens/$acct"
+[ -n "$acct" ] && [ -r "$f" ] || { echo "claude-as: no token for '$acct' at $f" >&2; exit 2; }
+token=$(cat "$f") && [ -n "$token" ] || { echo "claude-as: could not read a nonempty token" >&2; exit 2; }
+if [ -t 0 ] && [ -t 1 ] && [ -t 2 ]; then
+    printf 'claude-as: launching with the %s token. /login changes this session. Use plain claude in a fresh shell to follow the selected login.\n' "$acct" >&2
+fi
+CLAUDE_CODE_OAUTH_TOKEN="$token" CLAUDE_ACCOUNT_AS="$acct" exec "$(command -v claude || echo "$HOME/.local/bin/claude")" "$@"

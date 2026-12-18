@@ -38,6 +38,7 @@ FILE_CACHE_VERSION = hashlib.sha256(
     Path(__file__).read_bytes() + Path(turn_trigger.__file__).read_bytes()
 ).hexdigest()
 _TIER_RE = re.compile(r'"service_tier"\s*:\s*"([a-z_]+)"')
+_OMP_GOOGLE_PROVIDERS = frozenset(("google-ai-ultra", "google-antigravity", "antigravity-cli"))
 _EVIDENCE_MARKERS = ('"credential_org"', '"type":"user"', '"type": "user"')
 _RECORD_ATTRIBUTES = {field: ("input_tokens" if field == "in" else field) for field in RECORD_FIELDS}
 _INTERN_FIELDS = frozenset(("tool", "model", "speed", "speed_src", "tier", "machine",
@@ -517,6 +518,68 @@ def _grok_file(path: Path) -> tuple[list[dict], dict[str, int], dict[str, int]]:
                 model_calls[key] = _integer(value.get("modelCalls")) or 1
     return requests, costs, model_calls
 
+def _omp_file(path: Path) -> list[dict]:
+    requests: list[dict] = []
+    seen_ids: set[str] = set()
+    try:
+        handle = path.open("r", encoding="utf-8", errors="ignore")
+    except OSError:
+        return requests
+    with handle:
+        for index, line in enumerate(handle):
+            if '"usage"' not in line:
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(row, dict):
+                continue
+            kind = row.get("type")
+            if kind == "message":
+                msg = row.get("message") or {}
+                if not isinstance(msg, dict) or msg.get("role") != "assistant":
+                    continue
+                provider = msg.get("provider") or row.get("provider")
+                if provider not in _OMP_GOOGLE_PROVIDERS:
+                    continue
+                usage = msg.get("usage")
+                model = msg.get("model") or msg.get("responseModel") or row.get("model") or "gemini-unknown"
+                row_id = msg.get("responseId") or row.get("id") or str(index)
+                timestamp = _timestamp_ms(row.get("timestamp") or msg.get("timestamp"))
+            elif kind == "model_usage":
+                provider = row.get("provider")
+                if provider not in _OMP_GOOGLE_PROVIDERS:
+                    continue
+                usage = row.get("usage")
+                model = row.get("model") or "gemini-unknown"
+                row_id = row.get("id") or str(index)
+                timestamp = _timestamp_ms(row.get("timestamp"))
+            else:
+                continue
+            if not isinstance(usage, dict):
+                continue
+            inp = _integer(usage.get("input"))
+            out = _integer(usage.get("output"))
+            cr = _integer(usage.get("cacheRead"))
+            cw = _integer(usage.get("cacheWrite"))
+            think = _integer(usage.get("reasoningTokens"))
+            if inp + out + cr + cw <= 0:
+                continue
+            row_id = str(row_id)
+            if row_id in seen_ids:
+                continue
+            seen_ids.add(row_id)
+            requests.append(_record({
+                "tool": "google", "model": str(model), "ts": timestamp,
+                "in": inp, "out": out, "cr": cr, "cw5": cw, "cw1": 0,
+                "think": think, "speed": "standard", "speed_src": None,
+                "tier": None, "prompt": inp + cr + cw,
+                "key": f"{path.stem}|{row_id}", "machine": "",
+            }))
+    return requests
+
+
 
 def _worker_count(workers: int | None) -> int:
     raw = os.environ.get(WORKERS_ENV, str(DEFAULT_WORKERS)) if workers is None else workers
@@ -578,6 +641,8 @@ def _cache_payload_valid(kind: str, payload) -> bool:
     if kind == "grok":
         return (isinstance(payload.get("grok_cost_ticks"), dict)
                 and isinstance(payload.get("grok_model_calls"), dict))
+    if kind == "google":
+        return True
     return kind == "claude" and isinstance(payload.get("orgs", []), list)
 
 
@@ -702,6 +767,7 @@ def _assemble_collection(
     claude_payloads: Iterable[tuple[str, dict | None]],
     codex_payloads: Iterable[tuple[str, dict | None]],
     grok_payloads: Iterable[tuple[str, dict | None]],
+    google_payloads: Iterable[tuple[str, dict | None]] = (),
     speed_ledger: SpeedLedger | None = None,
     read_codex_log: bool = True,
     cache_dir: Path | None = None,
@@ -775,9 +841,17 @@ def _assemble_collection(
                     grok_cost_ticks[request["key"]] = costs[request["key"]]
                 grok_model_calls[request["key"]] = model_calls.get(request["key"], 1)
 
+    google_requests: dict[str, dict] = {}
+    for _cache_key, payload in google_payloads:
+        if not payload:
+            continue
+        for request in payload.get("records", []):
+            request["machine"] = machine
+            google_requests.setdefault(request["key"], request)
+
     if cache_dir is not None and active_cache is not None:
         _prune_file_cache(cache_dir, active_cache)
-    records = list(claude_requests.values()) + codex_requests + grok_requests
+    records = list(claude_requests.values()) + codex_requests + grok_requests + list(google_requests.values())
     records.sort(key=lambda request: (request["ts"] or 0, request["tool"], request["key"]))
     return Collection(
         records=records,
@@ -865,12 +939,29 @@ def collect(
             ),
         )
     )
+    google_paths = sorted(
+        _request_files(home / ".omp" / "agent" / "sessions"),
+        key=_cache_identity,
+    )
+    active_cache.update(_cache_identity(path) for path in google_paths)
+    google_payloads = (
+        (_cache_identity(path), payload)
+        for path, payload in zip(
+            google_paths,
+            _map_files(
+                lambda item: _cached_file(item, "google", cache_dir, lambda p: {"records": _omp_file(p)}),
+                google_paths,
+                worker_cap,
+            ),
+        )
+    )
     return _assemble_collection(
         machine,
         codex_home,
         claude_payloads,
         codex_payloads,
         grok_payloads,
+        google_payloads,
         speed_ledger=speed_ledger,
         cache_dir=cache_dir,
         active_cache=active_cache,
@@ -896,7 +987,7 @@ def load_cached_collection(
     if not files:
         return Collection([], {}, {})
 
-    entries: dict[str, list[tuple[str, dict]]] = {"claude": [], "codex": [], "grok": []}
+    entries: dict[str, list[tuple[str, dict]]] = {"claude": [], "codex": [], "grok": [], "google": []}
     try:
         for path in files:
             entry = json.loads(path.read_text(encoding="utf-8"))
@@ -911,7 +1002,7 @@ def load_cached_collection(
     return _assemble_collection(
         machine,
         codex_home,
-        *(entries[kind] for kind in ("claude", "codex", "grok")),
+        *(entries[kind] for kind in ("claude", "codex", "grok", "google")),
         speed_ledger=speed_ledger,
         read_codex_log=False,
         c11_events=home / C11_EVENTS,

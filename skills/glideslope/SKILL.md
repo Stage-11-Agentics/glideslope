@@ -118,6 +118,12 @@ Read these pricing labels and counters alongside the totals:
 
 `claude-account use <account>` routes new Claude Code sessions to that account's login home. `claude-account use auto` lets Glideslope pick: it stays put while the current account is under the alert line, then moves to the account with the most slack against its own ◆ mark. Running sessions are never moved. Suggest a switch. Do not run it unless the user asks.
 
+For an interactive panel that should follow the machine's account selection, launch plain `claude` from a fresh shell. When investigating a mismatch, read the affected panel's own warning and weekly reset time. The selected account in Glideslope describes new login-home launches.
+
+**Explicit token launches.** Use `claude-as <account> [claude args]` when the seat is meant to start on a particular setup token. The launcher sets `CLAUDE_CODE_OAUTH_TOKEN` and `CLAUDE_ACCOUNT_AS` for that process. An in-session `/login` can change the active credential. A later invocation of the same launcher starts with the named token again. A status line can mark the launch alias separately from Claude's session meters.
+
+The setup token lives at `~/.claude/accounts/meter-tokens/<account>` (0600). Mint it with `claude setup-token` under the account's login home, verify it with `claude-account whose`, and copy the file to each machine that runs those seats. A seat started this way reports `authMethod: oauth_token` in `claude auth status`.
+
 `claude-account whose <token-file> --expect <account> --json` says which account a `claude setup-token` token really bills, from the organization ID the API returns, never from the file's name. Run it before handing a token to remote agents; exit 0 means it bills the expected account. An account nobody is logged into still reads live when a meter token for it sits in `~/.claude/accounts/meter-tokens/` on a satellite (rows marked `source: meter-token`).
 
 ## The views

@@ -23,8 +23,8 @@
     --muted-2: #4d5a6b;
     --grid: #182230;
 
-    --window-week:    #a78bfa;
-    --window-session: #f5b74e;
+    --window-week:    #facc15;
+    --window-session: #2dd4bf;
 
     --pace: #e8eef6;
     --status-hot: #ff8a5b;
@@ -467,7 +467,8 @@ const pairFor = name => COLOR[name] || PROVIDER_COLORS[name] || PALETTE[PALETTE.
 const accStyle = name => { const [acc, hot] = pairFor(name); return `--acc:${acc};--hot:${hot}`; };
 
 /* badge geometry, as the deck draws it: circle = 7 DAY, triangle = Fable, diamond = 5 HOUR */
-const letter = name => [...String(name || "")].find(char => /[\p{L}\p{N}]/u.test(char))?.toUpperCase() || "·";
+const BADGE_LETTERS = { Alpha: "A", Bravo: "B", Charlie: "C", Delta: "D", Codex: "X", Kimi: "K", Grok: "G", Google: "U" };
+const letter = name => BADGE_LETTERS[name] || [...String(name || "")].find(char => /[\p{L}\p{N}]/u.test(char))?.toUpperCase() || "·";
 function badge(name, shape, px = 17) {
   const c = px / 2, s = px * .4; let el, dy = 0;
   if (shape === "circle") el = `<circle cx="${c}" cy="${c}" r="${s}"/>`;

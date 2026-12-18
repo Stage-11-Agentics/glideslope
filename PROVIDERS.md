@@ -50,6 +50,29 @@ Two conventions the renderers depend on:
 | Credential | **none held.** Borrows Claude Code's live access token, read-only; an operator's meter token where one is placed (see **Meter tokens** below) |
 | Request | the same GET Claude Code's own `/usage` makes, sent with the CLI's `User-Agent` and `anthropic-beta` header; the endpoint is not documented and answers the CLI's identity, so a 429 is possible under a fast cadence — a rate-limited read is served from cache, marked stale, and never retried on its own |
 
+**The 5h session is being lifted (announced 2026-10-30).** Anthropic is dropping the 5h
+limit on subscription plans, rolling out per account; a new account may get it later than an
+old one, or earlier. Each account is judged on its own read, never by the announcement:
+
+- **Lifted**: a live (not stale) read carries `weekly_all` but no `session` row. On the usage
+  endpoint that is the `session` limit missing from `limits[]`; on a meter token it is the
+  `anthropic-ratelimit-unified-5h-*` headers missing. `mark_lifted_session()` sets
+  `lifted: ["session"]` on the account, the 5h row drops from every surface, and the CLI
+  prints one line naming the lifted accounts.
+- **Not yet**: the `session` row is still there with a live reset clock. As of 2026-10-30
+  6:21 PM Pacific, Alpha, Bravo and Delta all still reported one (Delta rolled to a fresh
+  window at 6:10 PM).
+- **Unknown**: a stale or failed read. Nothing is concluded from it.
+- **From history**: `samples.db` shows the moment per account. `session` rows stop while
+  `weekly_all` rows keep coming:
+  `select display, meter, max(observed_at) from samples where provider='Claude' and meter in ('session','weekly_all') group by display, meter;`
+- **Watch for**: the endpoint keeping the `session` row at 0% after the lift. That reads as
+  "not yet" here. If `weekly_all` climbs for hours while `session` sits at 0% with a reset
+  clock that slides forward on every read, the meter is probably vestigial; confirm before
+  ruling on it.
+
+Kimi's 5h burst window is unrelated and still tracked.
+
 **The plan comes from the roster's tier, not from a constant.** The usage
 payload never names the plan, so every Claude account used to be labelled `Max 20x` by
 construction. When one account's renewal moved it to **Pro**, that constant was the reason
@@ -122,10 +145,9 @@ gone falls back to the default home's account, in the launcher and in Glideslope
 next one starts.
 
 **Two switches, on purpose (2026-09-29).** A running session holds its home for life, but not
-its credential: Claude Code re-reads its home's keychain item, so a `/login` inside a home moves
-every session running there. The default home is the one most sessions share (anything launched
+its credential: sessions that use a home's keychain login can pick up a new credential from that home. A session started with `CLAUDE_CODE_OAUTH_TOKEN` can keep billing its token account across shared-login changes. An explicit `/login` in that session changes its current credential. The default home is the one most sessions share (anything launched
 without `CLAUDE_CONFIG_DIR`, including c11's restored sessions), which makes a `/login` there the
-**global switch**: `tools/claude-login-pane --default <account>`, the popup's "Move all sessions".
+**shared-login switch**: `tools/claude-login-pane --default <account>`, the popup's "Switch shared login".
 `use` is the **new-sessions switch**. Once the default home holds the selected account, new
 sessions start there too, because `home_for` checks the default home first. Verified live: 25
 running sessions stuck at Bravo's weekly limit moved to Alpha on one default-home `/login`, no
@@ -256,7 +278,7 @@ applies the tenure rule; `tenure` is shown so a count can be checked against it.
 | Publisher | `tools/satellite_beacon.py` under launchd, every 300s (`tools/install-satellite.sh`) |
 | Join key | **login id** (email and organization) — store aliases are per-machine (`personal` on one satellite, `personal-2` on another). The beacon carries `login_id` / `login_ids` beside the older `login_email` / `login_emails`, which a reader uses only when the ids are absent |
 | Credential | none crosses the network; the beacon carries numbers, reset clocks, and login ids only |
-| `holds` | single-account providers the satellite is also signed into (`{"Codex": "<email>"}`) — email decoded from the cached id_token's claims, the token never read past that |
+| `holds` | single-account providers the satellite is also signed into (`{"Codex": "<email>", "Google": "<email>"}`) — email decoded from the cached login record, no token read past that |
 
 **Shared single-account meters (Codex).** Codex's windows are server-side and account-global:
 the same account signed in on two machines reports the same numbers from either, so the fleet's
@@ -620,6 +642,66 @@ the reset banner say so. A clear whose samples have no plan stays a plain RESET.
 
 ---
 
+## Google — AI Ultra plan (added 2026-12-12)
+
+| | |
+|---|---|
+| Source | `omp usage --provider google-ai-ultra --json` (`GET https://generativelanguage.googleapis.com/v1alpha/models/{model}:getUsagePerUserQuota`) |
+| Plan | `[google] plan` (default `AI Ultra`, $100/mo in `PLAN_PRICE_USD`) |
+| Windows | shared monthly allowance (`30d`, 43,200 min) mapped onto `weekly_all` so it sits in the hero read and approach plot alongside the other flat-fee subscriptions |
+| Units | percent (`100 - remainingPercentage`). Google's proto3 JSON omits `quotaItems` (`{}`) when an eligible account has not yet consumed a countable percentage of its allowance; `omp` reports the authenticated account under `accountsWithoutUsage`, which normalizes to `0%` unanchored (`not started`) |
+| Credential | none held or refreshed by Glideslope; `omp` owns its OAuth + DPoP grant in `~/.omp/agent/agent.db`, and Glideslope reads `omp usage` output (plus the login email for satellite `holds`) |
+| Probe | `python3 tools/google_probe.py` |
+
+Response shape from `omp usage --provider google-ai-ultra --json`:
+
+```jsonc
+{
+  "reports": [
+    {
+      "provider": "google-ai-ultra",
+      "limits": [
+        {
+          "id": "google-ai-ultra:default:allowance",
+          "label": "Google AI Ultra allowance",
+          "window": {
+            "id": "allowance",
+            "label": "Monthly allowance",
+            "durationMs": 2592000000,
+            "resetsAt": 1799625600000
+          },
+          "amount": {
+            "used": 14,
+            "remaining": 86,
+            "limit": 100,
+            "unit": "percent",
+            "usedFraction": 0.14,
+            "remainingFraction": 0.86
+          }
+        }
+      ]
+    }
+  ],
+  "accountsWithoutUsage": [],
+  "errors": []
+}
+```
+
+Three things about this payload that the reader must not get wrong:
+
+1. **One shared allowance across plan models.** `omp` queries the quota endpoint across the
+   Google AI Ultra models and reports the allowance; when multiple limit rows appear,
+   `normalize_google()` takes the highest `used` percentage.
+2. **Zero usage arrives under `accountsWithoutUsage`.** Google's `getUsagePerUserQuota`
+   returns proto3 JSON, which omits `quotaItems` and `resetTime` (`{}`) when an eligible
+   account has 0% burn on its allowance. `omp` lists that authenticated account in
+   `accountsWithoutUsage` with `reports: []`, which normalizes to `0%` with `resets_at: None`
+   and `anchored: False` (`not started`).
+3. **Reset timestamps in `omp` are epoch milliseconds.** When `window.durationMs` is absent on
+   the allowance window, the window duration defaults to `GOOGLE_ALLOWANCE_MINUTES` (43,200 minutes,
+   30 days); when `durationMs` is present, `round(durationMs / 60_000)` is used.
+---
+
 ## OpenRouter (metered, not a subscription)
 
 | | |
@@ -638,10 +720,11 @@ key), and a residual would mislead.
 
 ## API-equivalent spend
 
-This is a valuation of local Claude Code, Codex and Grok Build request records. Claude Code
-and Codex dollars use API list rates. Grok Build dollars use the `costUsdTicks` supplied by its
-local CLI, not the LiteLLM rate table. The totals are not subscription charges or an invoice.
-The producer covers this machine only. It does not collect Kimi or remote-machine requests.
+This is a valuation of local Claude Code, Codex, Grok Build and Google AI Ultra (`omp`) request
+records. Claude Code, Codex and Google dollars use API list rates. Grok Build dollars use the
+`costUsdTicks` supplied by its local CLI, not the LiteLLM rate table. The totals are not
+subscription charges or an invoice. The producer covers this machine only. It does not collect
+Kimi or remote-machine requests.
 
 After installing the package, run the console command:
 
@@ -663,7 +746,7 @@ python3 spend.py prices --refresh
 
 `--print` collects requests, prices them, writes `<store>/spend.json` and prints the combined
 24-hour, 7-day, 30-day and all-time totals plus 7-day, 30-day and all-time rows for each Claude
-account, Codex, Grok and unattributed spend. `--no-collect` rebuilds the latest collection
+account, Codex, Grok, Google and unattributed spend. `--no-collect` rebuilds the latest collection
 from matching per-file cache entries under `<store>/spend-cache/`, using
 the collection time in `<store>/spend/collection-state.json`. It prices the records and writes
 `<store>/spend.json`; include `--print` to also display the totals. It does not reread transcript
@@ -746,12 +829,13 @@ old to carry the marks are labelled from the row's text. `spend.json` `triggers`
 | Claude Code | `~/.claude/projects/**/*.jsonl` and real profile project roots under `~/.claude-profiles/*/projects/`. Requests are deduplicated by message id and request id; the copy with the largest output count wins. Speed comes from the request usage record. |
 | Codex | `~/.codex/sessions/` and `~/.codex/archived_sessions/`. Per-request usage records are preferred; cumulative token-count deltas are the fallback. Service tiers come from rollout state and read-only feedback-tag logs. A store-local speed ledger preserves log evidence past Codex's roughly ten-day log retention. |
 | Grok Build | `~/.grok/sessions/*/*/updates.jsonl`. The producer reads the CLI's per-model token counts and `costUsdTicks`; it uses those dollar ticks directly instead of applying the LiteLLM rate table. |
+| Google AI Ultra | `~/.omp/agent/sessions/**/*.jsonl`. The producer reads assistant `message` rows and `model_usage` rows where `provider` is `google-ai-ultra` (or `google-antigravity` / `antigravity-cli`) and values their token counts at API list rates. |
 
 The collector reduces each request to this record. It does not retain transcript prose or raw
 transcript paths:
 
 ~~~json
-{"tool":"claude|codex|grok","model":"...","ts":...,"in":...,"out":...,"cr":...,"cw5":...,"cw1":...,"think":...,"speed":"...","speed_src":"...","tier":"...","prompt":...,"key":"opaque id","machine":"display name"}
+{"tool":"claude|codex|grok|google","model":"...","ts":...,"in":...,"out":...,"cr":...,"cw5":...,"cw1":...,"think":...,"speed":"...","speed_src":"...","tier":"...","prompt":...,"key":"opaque id","machine":"display name"}
 ~~~
 
 `ts` is the request time in milliseconds. `in` is uncached input; `out` is output;
@@ -764,8 +848,8 @@ Claude attribution combines active-login observations in this machine's samples 
 switch events from the local switch log. Aliases are resolved through `glideslope.call_sign`.
 Attribution starts at the earliest login evidence from either source. Each request uses the
 latest evidence at or before its timestamp; requests before that earliest evidence, or when the
-latest evidence is more than 24 hours old, stay `unattributed`. Codex and Grok requests are
-credited to their provider.
+latest evidence is more than 24 hours old, stay `unattributed`. Codex, Grok and Google requests
+are credited to their provider.
 
 ### Speed and pricing evidence
 

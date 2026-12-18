@@ -19,7 +19,7 @@ HOME_PATHS = (
 # not an expanded path from one user's home.
 PUBLIC_HOME_PATH_PREFIXES = (
     "~/.claude", "~/.claude-profiles", "~/.claude.json", "~/.codex",
-    "~/.glideslope", "~/.grok", "~/.kimi-code", "~/.local", "~/.ssh",
+    "~/.glideslope", "~/.grok", "~/.kimi-code", "~/.local", "~/.omp", "~/.ssh",
     "~/.zshrc",
 )
 EMAIL = re.compile(
