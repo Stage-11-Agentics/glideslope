@@ -1,6 +1,6 @@
 # Glideslope
 
-A cross-provider subscription position for people who run coding agents on several flat-fee plans. Claude (several accounts), Codex, Kimi and Grok, plus metered OpenRouter, normalized into one account shape and rendered as one table with the ◆ even-burn mark. Also ships `claude-account`, the login-homes tool.
+A cross-provider subscription position for people who run coding agents on several flat-fee plans. Claude (several accounts), Codex, Kimi, Grok and Google, plus metered OpenRouter, normalized into one account shape and rendered as one table with the ◆ even-burn mark. Also ships `claude-account`, the login-homes tool.
 
 This file is for agents developing the repo. `AGENTS.md` is a symlink to it. Users start at `README.md`. Each provider's contract is in `PROVIDERS.md`: read the section for any provider you touch before you touch it.
 
@@ -18,6 +18,7 @@ This file is for agents developing the repo. `AGENTS.md` is a symlink to it. Use
 
 ```
 glideslope.py        the CLI and module: provider reads, normalization, pools, rendering
+chrono.py            read-only elapsed quota increases and local 6 a.m. boundaries
 sampler.py           one sample: read the position, append to samples.db, rebuild the views; start spend at most every 15 min when enabled
 pricing.py           API-equivalent token rates, daily public price refresh, Codex speed ledger
 spend_collect.py     compact local request records and parser-hash-versioned per-file transcript cache
@@ -32,6 +33,7 @@ PROVIDERS.md         per-provider read path, units, failure modes, credential di
 views/
   deck-src/          Detail view: build.py + template
   popup-src/         compact approach-plot popup: template
+  chrono-src/        shared elapsed-usage panel, inlined in Detail + popup by deck builder
   history-src/       History view: build.py + template
   spend-src/         local API-equivalent Spend view: build.py + template
                      built HTML lands in views/ and is gitignored
@@ -50,7 +52,7 @@ python3 glideslope.py                     # the position, as markdown
 python3 glideslope.py --json              # the normalized snapshot
 python3 glideslope.py --open [deck|popup|history|spend] # rebuild one view and open it in the browser
 python3 glideslope.py --help              # read-only
-python3 glideslope.py --skip-claude --codex-snapshot saved.json     # offline, from a saved payload
+python3 glideslope.py --skip-claude --skip-google --codex-snapshot saved.json  # offline, from a saved payload
 ```
 
 Prefer the `--*-snapshot` flags and `--skip-*` flags when you need output while developing. They exercise the real normalization and rendering without a live read.
@@ -93,7 +95,7 @@ After editing a template: run the tests, rebuild, and open the built page. Look 
 
 1. **This program holds no credentials of its own and mints no tokens.** Claude is read with the access token Claude Code already holds, only while it is valid; never refresh it, never write the keychain, never store a token. Codex is read through its app-server protocol; its auth file is read for the login email claim only. Kimi and OpenRouter use static keys from the environment, then the keys file. There are exactly two scoped exceptions, both in `PROVIDERS.md`; do not widen either and do not add a third. The beacon's token fingerprint is not one: it hashes a running session's `CLAUDE_CODE_OAUTH_TOKEN` in memory and never stores, logs, sends or uses it, so the account behind a fingerprint comes only from a token file the operator named. **Grok**: the in-place refresh of `~/.grok/auth.json`. **Meter tokens** (added 2026-09-28): `claude-account` reads operator-minted setup-tokens from `~/.claude/accounts/meter-tokens/` and sends one 1-token request per token to read that account's meters from the response headers. It never writes, copies, refreshes or prints one, and the account is taken from the response's organization ID, never from the file's name. The one writer is `tools/add-meter-token`, operator-run: it captures the token from the operator's own `claude setup-token`, verifies it, and places it on the keeper (and in Bitwarden), never echoing it and keeping no local copy. Do not add another writer.
 2. **A failed provider read degrades to last-known-good and is never retried in a loop.** Raise `PositionError`, let `gather()` turn it into a warning, and serve the cached read marked stale. One provider's outage must never break the others. The next sampler tick is the retry.
-3. **Never bypass a provider's read path with ad-hoc requests to debug.** No raw `curl`, no one-off `urllib` scripts, no rapid variants against an endpoint. Use `tools/kimi_probe.py` or `tools/grok_probe.py` (one request, raw payload beside the normalization), or save a payload and debug offline. Rapid failed auth attempts look like abuse to a provider.
+3. **Never bypass a provider's read path with ad-hoc requests to debug.** No raw `curl`, no one-off `urllib` scripts, no rapid variants against an endpoint. Use `tools/kimi_probe.py`, `tools/grok_probe.py` or `tools/google_probe.py` (one request, raw payload beside the normalization), or save a payload and debug offline. Rapid failed auth attempts look like abuse to a provider.
 4. **The sample store is append-only.** `samples.db` is history. Never rewrite, dedupe or delete rows. A schema change adds columns or tables. A read proved wrong is quarantined (`python3 quarantine.py add ...`), and a new store reader opens its connection through `hide_quarantined()`.
 5. **Every provider lands in the same account shape, and nothing is a special case at the presentation layer.** A provider whose main quota is weekly uses `meter_id: "weekly_all"` and `label: "Weekly · all models"`; a 5h-class throttle uses `session`. `active` and `logins` mean "the Claude account this machine is using" (its selected login, one per machine) and render on Claude rows only; `held_on` lists every machine holding a login home for the account, selected or not. If a renderer needs an `if provider == ...`, the normalization is wrong.
 6. **Never render an unknown as a calm number.** Stale, presumed, unread, floor and undecided exist so a cell never claims more than was read. A missing field is not zero.
@@ -115,6 +117,7 @@ After editing a template: run the tests, rebuild, and open the built page. Look 
 | `[claude] marks` | none | display name to a mark beside the name on the visual surfaces (`shield`); its note is the tooltip |
 | `[codex] plan`, `[kimi] plan` | none | operator-declared plan labels. Those APIs do not name the plan |
 | `[grok] plan` | `SuperGrok` | fallback when the live `subscriptionTier` is unnamed. The displayed plan is that tier (`SuperGrokPlus` → `SuperGrok Plus`) |
+| `[google] plan` | `AI Ultra` | operator-declared plan label (`$100/mo` weight in `PLAN_PRICE_USD`) |
 | `[seats] file` | none | a JSON file of remote agent seats written by whatever launches them; named in the position, carried by the beacon (`PROVIDERS.md`, Remote agent seats) |
 | `[notify] sink` | `macos` | `macos` (osascript banner), `url` (POST JSON), `none` |
 | `[notify] url` | `""` | url sink only |

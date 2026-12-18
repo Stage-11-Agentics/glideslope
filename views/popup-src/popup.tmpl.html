@@ -32,6 +32,7 @@
     --fresh: #7ee2a8;     /* FRESH: a 7 day budget barely touched. Mint, clear of Codex's green */
     --kimi: #d1568f;
     --grok: #5b9cff;
+    --google: #eab308;
     --router: #8d68e8;
     --ahead: #ff8a5b;
     --significant: #ff5167;
@@ -42,9 +43,9 @@
        in these same rows; the violet's only near neighbour is OpenRouter's
        --router, and OpenRouter has no window class and never enters the
        register, so the two never meet. */
-    --window-week:    #a78bfa;   /* violet — the 7 DAY budget  */
-    --window-session: #f5b74e;   /* amber  — the 5 HOUR throttle */
-    --window-fable:   #2dd4bf;   /* teal   — the Fable weekly, the budget that binds (2026-09-11) */
+    --window-week:    #facc15;   /* yellow — the 7 DAY budget  */
+    --window-session: #2dd4bf;   /* teal   — the 5 HOUR throttle */
+    --window-fable:   #a78bfa;   /* purple — the Fable weekly, the budget that binds (2026-10-30) */
     --cleared: #fbbf24;      /* amber: an account cleared for restricted work */
     --reset-bank: #7dd3fc;   /* sky: a banked reset, capacity on demand */
     --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
@@ -646,7 +647,7 @@
      tell them apart at a glance. Every chip starts at the same x — one flush
      column, no class indented from the other (operator ruling 2026-08-14) — so
      the chip itself carries the whole distinction, and it carries it on two axes
-     at once: the budget filled in violet, the throttle outlined in amber. Same
+     at once: the budget filled in yellow, the throttle outlined in teal. Same
      box for both, so the column stays a column. */
   .window-chip {
     display: inline-block;
@@ -1015,7 +1016,7 @@
       <div class="acct-actions">
         <button class="acct-btn quiet" id="acct-relogin" type="button">Sign in again</button>
         <button class="acct-btn quiet" id="acct-moveall" type="button"
-                title="Log the shared default home in as this account. Every session running there follows at its next token read.">Move all sessions</button>
+                title="Sign in to the shared default login. Sessions using a launch token keep their own credentials.">Switch shared login</button>
         <span class="spacer"></span>
         <button class="acct-btn" id="acct-cancel" type="button">Cancel</button>
         <button class="acct-btn primary" id="acct-confirm" type="button"></button>
@@ -1137,7 +1138,7 @@ if (!SNAP) {
 /* Every account names its own token. A display missing here falls through to the
    router purple — which is how Charlie once wore OpenRouter's colour. */
 const COLOR_KEYS = { Alpha: "alpha", Bravo: "bravo", Charlie: "charlie", Delta: "delta",
-                     Codex: "codex", Kimi: "kimi", Grok: "grok", OpenRouter: "router" };
+                     Codex: "codex", Kimi: "kimi", Grok: "grok", Google: "google", OpenRouter: "router" };
 const colorFor = display => `var(--${COLOR_KEYS[display] || "router"})`;
 const escapeHTML = value => String(value ?? "").replace(/[&<>"']/g, char => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
@@ -1759,7 +1760,7 @@ const NSVG = "http://www.w3.org/2000/svg";
    diamond = 5 HOUR throttle, triangle = Fable (operator, 2026-11-03) — the plot's vocabulary,
    now hollow so a letter fits. One geometry feeds the plot and the register, so
    the two can never wear different marks. */
-const BADGE_LETTERS = { Alpha: "A", Bravo: "B", Charlie: "C", Delta: "D", Codex: "X", Kimi: "K", Grok: "G" };
+const BADGE_LETTERS = { Alpha: "A", Bravo: "B", Charlie: "C", Delta: "D", Codex: "X", Kimi: "K", Grok: "G", Google: "U" };
 const badgeLetter = display => BADGE_LETTERS[display] || String(display || "?").charAt(0).toUpperCase();
 const badgeShape = (window, session) => isFable(window) ? "triangle" : session ? "diamond" : "circle";
 /* `size` is the radius of the circle; the diamond and triangle are scaled so the
@@ -1781,7 +1782,7 @@ function badgeSVG(account, window, session, px = 20) {
     + shape + `<text x="${c}" y="${(c + dy).toFixed(2)}">${escapeHTML(badgeLetter(account.display))}</text></svg>`;
 }
 const familyFor = provider => provider === "Claude" ? "Anthropic" : (provider || "Other");
-const familyRank = family => ({ Anthropic: 0, Codex: 1, Kimi: 2, Grok: 3 }[family] ?? 4);
+const familyRank = family => ({ Anthropic: 0, Codex: 1, Kimi: 2, Grok: 3, Google: 4 }[family] ?? 5);
 /* null, never "" — the caller has to decide what a missing countdown looks like,
    and an empty string would let it print nothing by accident. */
 const resetCountdown = window => {
@@ -2373,7 +2374,7 @@ function fillRegister(register, entries) {
       const fmt = v => v == null || !Number.isFinite(v) ? "—" : v < 10 ? `$${v.toFixed(2)}`
         : v < 1000 ? `$${Math.round(v)}` : v < 10000 ? `$${(v / 1000).toFixed(2)}k` : `$${(v / 1000).toFixed(1)}k`;
       head.innerHTML = `<span class="k">7 days · API-eq</span><span class="v num">${fmt(total)}</span>`;
-      head.title = P ? ["Anthropic", "Codex", "Kimi", "Grok"]
+      head.title = P ? ["Anthropic", "Codex", "Kimi", "Grok", "Google"]
           .map(n => `${n} ${fmt(P[n] && P[n].d7 ? P[n].d7.usd : null)}`).join(" · ")
           + " — what the last 7 days of tokens would cost at list API prices; not money spent"
         : "no spend ledger yet";
@@ -2761,8 +2762,8 @@ refreshButton.addEventListener("click", requestRefresh);
 
 /* ── switching accounts ──
    Switching points NEW sessions on this machine at an account; a running session
-   never moves. "Move all sessions" is the global switch: it signs the shared default
-   home in through the browser, and every session running there follows once the
+   never moves. "Switch shared login" signs the shared default
+   home in through the browser, and sessions using its credential follow once the
    browser authorizes. The page holds no command: it sends the host one manifest action
    label, "Use <Account>", "Log in <Account>" or "Move all <Account>", and the host
    decides what runs. Nothing is sent until a dialog button is pressed. */
@@ -2784,7 +2785,6 @@ let dialogPending = null;   // the action label awaiting a result
 const hereName = LOCAL_SAT || "this machine";
 const heldHere = account => isHere(account)
   || (LOCAL_SAT ? (account.held_on || []).includes(LOCAL_SAT) : false);
-const currentHere = () => (SNAP.accounts || []).find(a => a.provider === "Claude" && isHere(a));
 
 const DIALOG_METERS = [["weekly_all", "7 day"], ["weekly_fable", "Fable"], ["session", "5 hour"]];
 // A window with no reset clock has not started; the register shows it as "—" too.
@@ -2859,7 +2859,6 @@ function openAccountDialog(account) {
   if (dialogPending) return;
   dialogAccount = account;
   const name = escapeHTML(account.display);
-  const current = currentHere();
   dialogTitle.style.setProperty("--acc", colorFor(account.display));
   dialogKicker.textContent = `Claude account · ${hereName}`;
   dialogMeters.innerHTML = meterCells(account);
@@ -2873,16 +2872,14 @@ function openAccountDialog(account) {
   if (isHere(account)) {
     dialogMode = "here";
     dialogTitle.innerHTML = `<span class="acct-swatch"></span>${name} is in use here`;
-    dialogBody.textContent = `New sessions on ${hereName} already start as ${account.display}.`;
+    dialogBody.textContent = `New sessions using the selected login on ${hereName} start as ${account.display}.`;
     dialogRelogin.hidden = true;
     dialogConfirm.textContent = "Sign in again";
     dialogCancel.textContent = "Close";
   } else if (heldHere(account)) {
     dialogMode = "switch";
     dialogTitle.innerHTML = `<span class="acct-swatch"></span>Switch to ${name}?`;
-    dialogBody.textContent = `New sessions on ${hereName} will start as ${account.display}.`
-      + (current ? ` Sessions already running stay on ${current.display}`
-        + ` unless you move all of them.` : "");
+    dialogBody.textContent = `New sessions using the selected login on ${hereName} will start as ${account.display}. Existing sessions keep their own credentials.`;
     dialogConfirm.textContent = `Switch to ${account.display}`;
     const hot = DIALOG_METERS.map(([id, label]) => [label,
       meterUsed((account.limits || []).find(limit => limit.meter_id === id))])
@@ -2961,7 +2958,7 @@ function accountActionResult(result) {
     const as = label.replace(/^(Move all|Log in) /, "");
     setDialogStatus("ok", `Browser opened. Sign in as ${as} and approve`
       + (label.startsWith("Move all ")
-        ? "; every session in the shared home follows." : "; a banner confirms when it lands."));
+        ? " to update the shared login. Token-launched sessions keep their own credentials." : "; a banner confirms when it lands."));
   }
 }
 dialogConfirm.addEventListener("click", () => {

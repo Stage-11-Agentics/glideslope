@@ -3,8 +3,7 @@
 # Sign a Claude account in on this machine, from the Glideslope popup (a host action).
 #
 #   claude-login-pane <account>             the account's own login home
-#   claude-login-pane --default <account>   the shared default home (~/.claude): every
-#                                           session there follows (the global switch)
+#   claude-login-pane --default <account>   the shared default home (~/.claude)
 #
 # Opens claude.ai in the default browser with the account's email filled in and returns
 # at once; a banner says when the login lands, or lands as the wrong account. No terminal,

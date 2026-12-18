@@ -33,6 +33,13 @@ CLAUDE_PRICES = {
     "claude-sonnet-4-5": (3, 15, 0.3, 3.75, 6),
     "claude-haiku-4-5": (1, 5, 0.1, 1.25, 2),
 }
+GEMINI_FALLBACK_PRICES = {
+    "gemini-4-carbon": (4.0, 20.0, 0.2, 4.0, 4.0),
+    "gemini-4-argon": (4.0, 20.0, 0.2, 4.0, 4.0),
+    "gemini-4-neon": (3.0, 15.0, 0.15, 3.0, 3.0),
+    "gemini-4-hydrogen": (1.5, 7.5, 0.075, 1.5, 1.5),
+    "gemini-3.5-flash-lite": (0.3, 2.5, 0.03, 0.3, 0.3),
+}
 
 # Opus 5.5 fast mode is 2x standard. Other Claude fast rates remain underpriced
 # until independently verified.
@@ -134,6 +141,8 @@ class Pricer:
         if base.startswith("gpt-5") and base.endswith("-codex"):
             candidates.append(base[:-6])
         candidates.append("gpt-5" if base.startswith(("gpt-5", "codex")) else None)
+        if base.startswith("gemini-"):
+            candidates.extend((f"gemini/{base}", f"vertex_ai/{base}"))
         for candidate in candidates:
             value = self.lite.get(candidate) if candidate else None
             if value and value.get("input_cost_per_token") is not None:
@@ -188,6 +197,9 @@ class Pricer:
                 cache_write_rate = values[3] * 1e6 if values[3] is not None else input_rate
                 rates = (input_rate, output_rate, cache_read_rate, cache_write_rate, cache_write_rate)
                 status = status or ("derived" if derived else "list")
+        if rates is None and base in GEMINI_FALLBACK_PRICES:
+            rates = GEMINI_FALLBACK_PRICES[base]
+            status = "standard" if premium else "list"
 
         self.cache[key] = (rates, status)
         return rates, status
@@ -283,7 +295,7 @@ def _refresh_prices(force: bool, max_age_h: float, paths: dict[str, Path] | None
     now = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
     changes = []
     for model in sorted(set(old) | set(new)):
-        if "/" in model or not model.startswith(("gpt-", "o1", "o3", "o4", "codex", "claude-")):
+        if "/" in model or not model.startswith(("gpt-", "o1", "o3", "o4", "codex", "claude-", "gemini-")):
             continue
         before, after = rates_of(old, model), rates_of(new, model)
         if before == after:
@@ -415,7 +427,7 @@ class SpeedLedger:
 
 
 def _first_party_model(model: str) -> bool:
-    return "/" not in model and model.startswith(("gpt-", "o1", "o3", "o4", "codex", "claude-"))
+    return "/" not in model and model.startswith(("gpt-", "o1", "o3", "o4", "codex", "claude-", "gemini-"))
 
 
 def prices_cli(force: bool = False) -> int:
@@ -431,7 +443,7 @@ def prices_cli(force: bool = False) -> int:
         print("CLAUDE_PRICES drift, re-verify: " + line)
 
     pricer = Pricer(lite=table)
-    models = set(CLAUDE_PRICES)
+    models = set(CLAUDE_PRICES) | set(GEMINI_FALLBACK_PRICES)
     models.update(
         model for model, value in table.items()
         if _first_party_model(model) and isinstance(value, dict) and value.get("input_cost_per_token") is not None

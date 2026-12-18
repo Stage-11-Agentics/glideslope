@@ -37,6 +37,7 @@ ROOT = VIEWS.parent
 sys.path.insert(0, str(ROOT))
 import glideslope  # noqa: E402  — the config (store path); the position itself is read via the CLI below
 from quarantine import hide_quarantined  # noqa: E402
+from chrono import build_chrono  # noqa: E402
 
 DB_PATH = glideslope.STORE_DIR / "samples.db"
 # A small sidecar, written beside the sample store this build already reads,
@@ -72,7 +73,7 @@ def spend_view(path: Path = SPEND_PATH) -> dict | None:
         daily = data.get("daily") or {}
         if not isinstance(daily.get("days"), list) or not isinstance(daily.get("series"), dict):
             daily = {"days": [], "series": {}}
-        keep = ("d1", "d7", "d30", "all", "window", "models", "plan_tier")
+        keep = ("h1", "h6", "since6", "d1", "d7", "d30", "all", "window", "models", "plan_tier")
         return {
             "generated_at": data.get("generated_at"),
             "collected_at": data.get("collected_at") or {},
@@ -316,6 +317,8 @@ def build_snapshot(pos: dict) -> dict:
         # One plain line naming who is on remote agent seats; the rows stay in --json.
         "remote_seats": (pos.get("remote_seats") or {}).get("line") or "",
         "spend": spend_view(),
+        "chrono": build_chrono(pos.get("accounts", []), DB_PATH,
+                                dt.datetime.now(dt.timezone.utc), glideslope.LOCAL_TZ),
     }
 
 
@@ -360,7 +363,13 @@ def render_page(template_path: Path, blob: str, icon: str) -> str:
     page = template[:start] + blob + template[end:]
     if ICON_TOKEN not in page:
         raise SystemExit(f"{template_path.name} has nowhere to wear the mark ({ICON_TOKEN})")
-    return page.replace(ICON_TOKEN, icon)
+    page = page.replace(ICON_TOKEN, icon)
+    chrono = (VIEWS / "chrono-src" / "chrono.html").read_text()
+    # Reuse the identity-checked snapshot; escape script delimiters in all data.
+    snapshot = json.loads(blob) or {}
+    payload = {key: snapshot.get(key) for key in ("timezone", "chrono", "spend")}
+    chrono = chrono.replace("__CHRONO_SNAPSHOT__", json.dumps(payload, separators=(",", ":")).replace("<", "\\u003c"))
+    return page.replace("</body>", chrono + "\n</body>")
 
 
 def atomic_write(page: str, out: Path) -> None:

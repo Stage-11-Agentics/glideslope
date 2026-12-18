@@ -2,8 +2,7 @@
 """Sign a Claude account in on this machine: the browser half only, no terminal.
 
     claude_signin.py <account>             sign in to the account's own login home
-    claude_signin.py --default <account>   sign in to the shared default home (~/.claude):
-                                           every session there follows (the global switch)
+    claude_signin.py --default <account>   sign in to the shared default home (~/.claude)
 
 Runs `claude auth login --claudeai --email <email>` in the target home, detached, and
 returns at once: Claude Code opens claude.ai in the default browser with the account's
@@ -13,7 +12,7 @@ banner through Glideslope's notify sink: signed in, signed in as the wrong accou
 not finished. Claude Code stays the only process that ever writes or refreshes a token;
 this reads the home's login record (`oauthAccount`) and nothing else.
 
-Built for the popup's Sign in and Move all buttons, through the host's manifest actions
+Built for the popup's Sign in and Switch shared login buttons, through the host's manifest actions
 (tools/claude-login-pane). The approval in the browser is always a human's, or an
 agent's driving a browser a human signed in.
 """
@@ -177,7 +176,7 @@ def wait(account: str, default: bool) -> int:
         if have and landed and ca.same_login(have, login):
             ca.roster_note(home.account())
             notify("Glideslope", f"{display} is signed in on {machine_name()}"
-                   + (": every session in the shared home follows." if default else "."))
+                   + (": sessions using the shared login follow. Token-launched sessions keep their own credentials." if default else "."))
             return 0
         if have and landed and not ca.same_login(have, login):
             notify("Glideslope", f"That sign-in landed as {ca.label_for(have)}, not {display}. "

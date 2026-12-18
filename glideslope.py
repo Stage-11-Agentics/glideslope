@@ -303,6 +303,17 @@ GROK_WEEKLY_MINUTES = 10_080
 GROK_HOOK_SNAPSHOT = STORE_DIR / "grok-billing.json"
 GROK_HOOK_MAX_AGE_SECONDS = 90
 
+# Google AI Ultra. The allowance is read through `omp usage --provider
+# google-ai-ultra --json`, which queries Google's per-user quota endpoint with
+# omp's own credential. Glideslope never touches or refreshes the token; local
+# login identity (email only) comes read-only from ~/.omp/agent/agent.db.
+GOOGLE_PLAN = str(_config_table("google").get("plan") or "AI Ultra")
+GOOGLE_ALLOWANCE_MINUTES = 43_200  # 30 days in minutes
+# `omp usage` spawns a CLI that took 6.6 s and 10.5 s on 2026-12-13; a monthly
+# allowance moves slowly, so one live read per two minutes serves every caller.
+GOOGLE_CACHE_SECONDS = 120
+OMP_AGENT_DB = Path.home() / ".omp" / "agent" / "agent.db"
+
 
 class PositionError(RuntimeError):
     """A provider could not supply a usable position snapshot."""
@@ -1259,6 +1270,22 @@ def keep_claude_state(
             kept_bank = claude_banked_resets(stored_raw.get("reset_bank"), now, stale=True)
             if kept_bank is not None:
                 account["banked_resets"] = kept_bank
+    return accounts
+
+
+def mark_lifted_session(accounts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Mark each live-read account whose read carries a weekly but no 5h session.
+
+    Anthropic announced the end of the 5h limit on subscription plans on
+    2026-10-30, rolling out per account. A fresh read that still answers the
+    weekly but not the session is that rollout reaching the account, so the
+    session is recorded as `lifted` rather than unread: a fact, not a gap. A
+    stale read proves nothing either way and is left alone.
+    """
+    for account in accounts:
+        meters = {limit.get("meter_id") for limit in account.get("limits", [])}
+        if not account.get("stale") and "weekly_all" in meters and "session" not in meters:
+            account["lifted"] = ["session"]
     return accounts
 
 
@@ -2268,6 +2295,202 @@ def grok_accounts(position: dict[str, Any]) -> list[dict[str, Any]]:
     }]
 
 
+# ---------------------------------------------------------------- Google
+
+def google_login_email(db_path: Path | None = None) -> str | None:
+    """Who this machine's omp Google AI Ultra login is signed in as — identity only, no token use."""
+    path = db_path or OMP_AGENT_DB
+    try:
+        with sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5) as con:
+            row = con.execute(
+                "SELECT identity_key, data, salt FROM auth_credentials "
+                "WHERE provider = 'google-ai-ultra' AND disabled_cause IS NULL "
+                "ORDER BY updated_at DESC LIMIT 1"
+            ).fetchone()
+    except (sqlite3.Error, OSError):
+        return None
+    if not row:
+        return None
+    identity_key, data, salt = row
+    if salt is None and isinstance(data, (str, bytes)):
+        try:
+            parsed = json.loads(data)
+        except (json.JSONDecodeError, TypeError, ValueError):
+            parsed = None
+        if isinstance(parsed, dict):
+            email = parsed.get("email")
+            if isinstance(email, str) and email.strip():
+                return email.strip()
+    if isinstance(identity_key, str) and identity_key.startswith("email:"):
+        email = identity_key.split(":", 1)[1].strip()
+        if email:
+            return email
+    return None
+
+
+def query_google(*, timeout_seconds: float = 15.0, executable: str | None = None) -> dict[str, Any]:
+    """Read the Google AI Ultra allowance through `omp usage --provider google-ai-ultra --json`."""
+    exe = (
+        executable
+        or shutil.which("omp")
+        or (
+            "/Applications/c11.app/Contents/Resources/bin/omp"
+            if Path("/Applications/c11.app/Contents/Resources/bin/omp").is_file()
+            else None
+        )
+    )
+    if not exe:
+        raise PositionError("Google: omp is not on PATH")
+    try:
+        result = subprocess.run(
+            [exe, "usage", "--provider", "google-ai-ultra", "--json"],
+            capture_output=True,
+            text=True,
+            timeout=timeout_seconds,
+            check=False,
+            env={**os.environ, "CMUX_OMP_HOOKS_DISABLED": "1"},
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise PositionError(f"Google: omp usage failed: {exc}") from exc
+    if result.returncode != 0:
+        err = (result.stderr or result.stdout or "").strip()
+        detail = err.splitlines()[-1] if err else f"exit {result.returncode}"
+        raise PositionError(f"Google: omp usage failed: {detail}")
+    try:
+        payload = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        raise PositionError(f"Google: omp usage returned invalid JSON: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise PositionError("Google: omp usage returned no object")
+    return payload
+
+
+def _google_used_percent(amount: Any) -> float:
+    if not isinstance(amount, dict):
+        raise PositionError("Google limit has no amount object")
+    raw = amount.get("used")
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        remaining = amount.get("remaining")
+        if not isinstance(remaining, bool) and isinstance(remaining, (int, float)):
+            raw = 100.0 - float(remaining)
+        else:
+            fraction = amount.get("usedFraction")
+            if not isinstance(fraction, bool) and isinstance(fraction, (int, float)):
+                raw = float(fraction) * 100.0
+            else:
+                raise PositionError("Google limit has no numeric used percent")
+    percent = float(raw)
+    if not -0.001 <= percent <= 100.001:
+        raise PositionError(f"Google allowance usage is out of range: {percent}")
+    return percent
+
+
+def _google_parse_reset(value: Any) -> dt.datetime | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)) and value > 1e11:
+        value = value / 1000.0
+    return parse_timestamp(value)
+
+
+def normalize_google(payload: dict[str, Any], observed_at: dt.datetime) -> dict[str, Any]:
+    """Normalize Google AI Ultra's shared allowance into the shared position shape."""
+    if not isinstance(payload, dict):
+        raise PositionError("Google: omp usage returned no object")
+    reports = payload.get("reports")
+    report = None
+    if isinstance(reports, list):
+        for entry in reports:
+            if (
+                isinstance(entry, dict)
+                and entry.get("provider") == "google-ai-ultra"
+                and isinstance(entry.get("limits"), list)
+                and entry["limits"]
+            ):
+                report = entry
+                break
+    if report is not None:
+        best_used: float | None = None
+        best_reset: dt.datetime | None = None
+        best_minutes: int | None = None
+        for raw_limit in report["limits"]:
+            if not isinstance(raw_limit, dict):
+                raise PositionError("Google limit entry is malformed")
+            used = _google_used_percent(raw_limit.get("amount"))
+            window = raw_limit.get("window") if isinstance(raw_limit.get("window"), dict) else {}
+            reset = _google_parse_reset(window.get("resetsAt"))
+            duration_ms = window.get("durationMs")
+            if not isinstance(duration_ms, bool) and isinstance(duration_ms, (int, float)) and duration_ms > 0:
+                minutes = max(1, round(duration_ms / 60_000))
+            else:
+                minutes = GOOGLE_ALLOWANCE_MINUTES
+            if best_used is None or used > best_used or (used == best_used and best_reset is None and reset is not None):
+                best_used = used
+                best_reset = reset
+                best_minutes = minutes
+            else:
+                if best_reset is None and reset is not None:
+                    best_reset = reset
+                if (best_minutes is None or best_minutes == GOOGLE_ALLOWANCE_MINUTES) and minutes != GOOGLE_ALLOWANCE_MINUTES:
+                    best_minutes = minutes
+        assert best_used is not None
+        final_minutes = best_minutes if best_minutes is not None else GOOGLE_ALLOWANCE_MINUTES
+        limit = {
+            "meter_id": "weekly_all",
+            "slot": "primary",
+            "label": "Weekly · all models",
+            "used_percent": round(max(0.0, min(100.0, best_used)), 6),
+            "window_minutes": final_minutes,
+            "resets_at": best_reset,
+            "anchored": best_reset is not None,
+        }
+        return {
+            "provider": "Google",
+            "plan": None,
+            "observed_at": observed_at,
+            "limits": [limit],
+        }
+
+    without_usage = payload.get("accountsWithoutUsage")
+    if (
+        (not reports)
+        and isinstance(without_usage, list)
+        and any(isinstance(entry, dict) and entry.get("provider") == "google-ai-ultra" for entry in without_usage)
+    ):
+        limit = {
+            "meter_id": "weekly_all",
+            "slot": "primary",
+            "label": "Weekly · all models",
+            "used_percent": 0.0,
+            "window_minutes": GOOGLE_ALLOWANCE_MINUTES,
+            "resets_at": None,
+            "anchored": False,
+        }
+        return {
+            "provider": "Google",
+            "plan": None,
+            "observed_at": observed_at,
+            "limits": [limit],
+        }
+
+    raise PositionError("Google: no google-ai-ultra account or usage report")
+
+
+def google_accounts(position: dict[str, Any]) -> list[dict[str, Any]]:
+    """Adapt a Google position into the shared account shape."""
+    return [{
+        "provider": "Google",
+        "account": "google",
+        "display": "Google",
+        "stale": False,
+        "active": True,
+        "plan": GOOGLE_PLAN,
+        "plan_raw": position.get("plan"),
+        "observed_at": position["observed_at"],
+        "limits": position["limits"],
+    }]
+
+
 # ---------------------------------------------------------------- OpenRouter
 
 def query_openrouter(*, timeout_seconds: float = 10.0, api_key: str | None = None) -> dict[str, Any]:
@@ -2967,7 +3190,7 @@ def account_name(account: dict[str, Any]) -> str:
 # Circle = weekly (all models), diamond = 5h session, triangle = weekly Fable (operator, 2026-11-03) —
 # the same vocabulary the popup's plot and register draw.
 # Codex takes X because C is the third Claude account's.
-BADGE_LETTERS = {"Alpha": "A", "Bravo": "B", "Charlie": "C", "Delta": "D", "Codex": "X", "Kimi": "K", "Grok": "G"}
+BADGE_LETTERS = {"Alpha": "A", "Bravo": "B", "Charlie": "C", "Delta": "D", "Codex": "X", "Kimi": "K", "Grok": "G", "Google": "U"}
 BADGE_ENCLOSURES = {"circle": "⃝", "diamond": "⃟", "triangle": "⃤"}
 
 
@@ -3049,6 +3272,11 @@ def render_markdown(accounts: list[dict[str, Any]], now: dt.datetime, warnings: 
         lines.append("")
         lines.append(paint(f"ⓘ Not fully set up ({LOCAL_SATELLITE}):", "dim", on=color))
         lines.extend(f"- {line}" for line in gaps)
+    lifted = [str(account.get("display") or account.get("account")) for account in accounts
+              if "session" in (account.get("lifted") or []) and not account.get("dormant")]
+    if lifted:
+        lines.append("")
+        lines.append(paint(f"5h session not reported, read as lifted: {', '.join(lifted)}", "dim", on=color))
     if warnings:
         lines.append("")
         lines.extend(f"> {warning}" for warning in warnings)
@@ -3435,9 +3663,10 @@ PLAN_PRICE_USD = {
     # map and left out of the pool until that page prints a dollar amount.
     ("Grok", "SuperGrok"): 30.0,
     ("Grok", "SuperGrok Plus"): 100.0,
+    ("Google", "AI Ultra"): 100.0,
 }
 # Kimi is deliberately not pooled (operator, 2026-09-14).
-TOTAL_POOL_PROVIDERS = ("Claude", "Codex", "Grok")
+TOTAL_POOL_PROVIDERS = ("Claude", "Codex", "Grok", "Google")
 
 
 def total_pool(accounts: list[dict[str, Any]], now: dt.datetime) -> dict[str, Any] | None:
@@ -4447,8 +4676,12 @@ def read_provider(
     saved: Path | None,
     now: dt.datetime,
     warnings: list[str],
+    fresh_seconds: int = 0,
 ) -> list[dict[str, Any]]:
     """Read one provider live, falling back to its last good read when that fails.
+
+    With `fresh_seconds`, a cached read younger than that is served instead of a
+    live read, for providers whose transport is too slow to pay on every call.
 
     A transient transport failure — a slow Codex app-server, a dropped Kimi
     request — used to delete the provider from the position outright, which the
@@ -4462,6 +4695,17 @@ def read_provider(
         except PositionError as exc:
             warnings.append(str(exc))
             return []
+
+    if fresh_seconds:
+        # A read this recent is the live truth, not a fallback: serve it unmarked
+        # and skip the transport. An unreadable cache falls through to a live read.
+        recent = cached_provider_read(name, now, max_age_seconds=fresh_seconds)
+        if recent is not None:
+            raw, observed_at = recent
+            try:
+                return adapt(normalize(raw, observed_at))
+            except PositionError:
+                pass
 
     try:
         observed_at = utc_now()
@@ -4524,8 +4768,8 @@ def gather(args: argparse.Namespace) -> tuple[dt.datetime, list[dict[str, Any]],
             local_meters = meter_token_logins(claude)  # before the merge folds remote rows in
             local_read = True
             merge_satellite_claude(claude, satellites, now, warnings=warnings)
-            accounts.extend(keep_claude_state(
-                normalize_claude(claude, observed_at), claude, now))
+            accounts.extend(mark_lifted_session(keep_claude_state(
+                normalize_claude(claude, observed_at), claude, now)))
             if warning:
                 warnings.append(warning)
         except PositionError as exc:
@@ -4574,6 +4818,14 @@ def gather(args: argparse.Namespace) -> tuple[dt.datetime, list[dict[str, Any]],
             saved=args.grok_snapshot, now=now, warnings=warnings,
         ))
         reconcile_shared_logins(accounts, "Grok", grok_login_email(), satellites, warnings)
+
+    if not getattr(args, "skip_google", False):
+        accounts.extend(read_provider(
+            "google", query_google, normalize_google, google_accounts,
+            saved=getattr(args, "google_snapshot", None), now=now, warnings=warnings,
+            fresh_seconds=GOOGLE_CACHE_SECONDS,
+        ))
+        reconcile_shared_logins(accounts, "Google", google_login_email(), satellites, warnings)
 
     openrouter: dict[str, Any] | None = None
     if not args.skip_openrouter:
@@ -4790,6 +5042,7 @@ def resolved_config() -> dict[str, Any]:
         "codex": {"plan": CODEX_PLAN},
         "kimi": {"plan": KIMI_PLAN},
         "grok": {"plan": GROK_PLAN},
+        "google": {"plan": GOOGLE_PLAN},
         "notify": {"sink": NOTIFY_SINK, "url": NOTIFY_URL, "percent": NOTIFY_PERCENT},
         "seats": {"file": str(SEATS_FILE) if SEATS_FILE else None},
     }
@@ -4805,10 +5058,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--codex-snapshot", type=Path, help="use a saved app-server response (tests/debugging)")
     parser.add_argument("--kimi-snapshot", type=Path, help="use a saved usages response (tests/debugging)")
     parser.add_argument("--grok-snapshot", type=Path, help="use a saved billing response (tests/debugging)")
+    parser.add_argument("--google-snapshot", type=Path, help="use a saved omp usage response (tests/debugging)")
     parser.add_argument("--skip-claude", action="store_true")
     parser.add_argument("--skip-codex", action="store_true")
     parser.add_argument("--skip-kimi", action="store_true")
     parser.add_argument("--skip-grok", action="store_true")
+    parser.add_argument("--skip-google", action="store_true")
     parser.add_argument("--skip-openrouter", action="store_true")
     parser.add_argument("--skip-satellites", action="store_true",
                         help="do not read other satellites' beacons (offline / tests)")
@@ -4850,7 +5105,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.pick:
         # Only this machine's logins can be launched into, and a launch is waiting
         # on the answer — so read nothing that cannot change it.
-        args.skip_codex = args.skip_kimi = args.skip_grok = args.skip_openrouter = True
+        args.skip_codex = args.skip_kimi = args.skip_grok = args.skip_google = args.skip_openrouter = True
         args.skip_harness_spend = args.skip_satellites = args.skip_seats = True
 
     now, accounts, openrouter, harness_spend, switches, warnings, satellites, seats = gather(args)

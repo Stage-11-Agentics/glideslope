@@ -97,11 +97,13 @@ METERS = {
     ("Kimi", "session"):          ("5 HOUR", "", "session", 2),
     ("Grok", "weekly_all"):       ("7 DAY", "all models", "week", 0),
     ("Grok", "session"):          ("5 HOUR", "", "session", 2),
+    ("Google", "weekly_all"):     ("7 DAY", "all models", "week", 0),
+    ("Google", "session"):        ("5 HOUR", "", "session", 2),
 }
-FAMILY_RANK = {"Claude": 0, "Codex": 1, "Kimi": 2, "Grok": 3}
-ACCOUNT_RANK = {"Alpha": 0, "Bravo": 1, "Charlie": 2, "Delta": 3, "Codex": 4, "Kimi": 5, "Grok": 6}
+FAMILY_RANK = {"Claude": 0, "Codex": 1, "Kimi": 2, "Grok": 3, "Google": 4}
+ACCOUNT_RANK = {"Alpha": 0, "Bravo": 1, "Charlie": 2, "Delta": 3, "Codex": 4, "Kimi": 5, "Grok": 6, "Google": 7}
 COLOR_KEY = {"Alpha": "alpha", "Bravo": "bravo", "Charlie": "charlie", "Delta": "delta",
-             "Codex": "codex", "Kimi": "kimi", "Grok": "grok"}
+             "Codex": "codex", "Kimi": "kimi", "Grok": "grok", "Google": "google"}
 
 
 def parse_ts(value: str | None) -> dt.datetime | None:

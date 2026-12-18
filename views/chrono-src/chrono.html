@@ -1,0 +1,121 @@
+<style>
+body.chrono-active { min-width:0; }
+body.chrono-active .masthead { flex-wrap:wrap; }
+body.chrono-active .deckfoot { display:none; }
+@media(max-width:900px) { body.chrono-active .masthead .reload-note { display:none; } }
+.chrono-switch, .chrono-controls { display:flex; align-items:center; flex-wrap:wrap; gap:6px; }
+.chrono-switch { padding:8px 12px; border-bottom:1px solid var(--bezel,#33445a); flex:0 0 auto; }
+.chrono-button { appearance:none; background:transparent; border:1px solid var(--bezel,#33445a); border-radius:4px; color:var(--muted,#93a0b2); padding:8px 12px; font:600 11px/1.2 var(--mono,monospace); cursor:pointer; }
+.chrono-button:hover, .chrono-button:focus-visible { color:var(--ink,#e8eef6); border-color:var(--goldhi,#ffd76a); }
+.chrono-button[aria-pressed="true"] { color:var(--goldhi,#ffd76a); background:var(--panel-2,#111826); border-color:var(--goldhi,#ffd76a); }
+.chrono-switch small { margin-left:auto; color:var(--muted,#93a0b2); font:10px var(--mono,monospace); }
+.preview-head .chrono-switch { grid-column:1; grid-row:1; padding:0; border:0; flex-wrap:nowrap; }
+.preview-head .chrono-switch small, .preview-head:has(.chrono-switch) .preview-wordmark { display:none; }
+#chrono-view { color:var(--ink,#e8eef6); padding:16px; background:var(--surface,#0a0e14); min-height:0; overflow:auto; flex:1 1 auto; }
+#chrono-view[hidden] { display:none !important; }
+body.chrono-active .preview > :not(.preview-head):not(.chrono-switch):not(#chrono-view):not(.preview-foot) { display:none !important; }
+body.chrono-active #deck { display:none !important; }
+.chrono-title { display:flex; justify-content:space-between; align-items:baseline; gap:12px; margin:18px 0 5px; }
+.chrono-title h2 { font:600 20px var(--sans,system-ui); margin:0; }
+.chrono-note, .chrono-boundary { color:var(--muted,#93a0b2); font:11px/1.6 var(--mono,monospace); margin:6px 0 12px; }
+#chrono-view select { color:var(--ink,#e8eef6); background:var(--panel-2,#111826); border:1px solid var(--bezel,#33445a); padding:7px; font:11px var(--mono,monospace); }
+.chrono-controls .chrono-metric { margin-left:auto; }
+.chrono-chart { width:100%; height:220px; display:block; border:1px solid var(--bezel,#33445a); background:var(--panel,#0d1219); }
+.chrono-chart text { fill:var(--muted,#93a0b2); font:11px var(--mono,monospace); }
+.chrono-table { width:100%; border-collapse:collapse; table-layout:fixed; font:12px/1.4 var(--mono,monospace); font-variant-numeric:tabular-nums; margin-top:12px; }
+.chrono-table th { color:var(--muted,#93a0b2); font-size:10px; text-transform:uppercase; font-weight:500; }
+.chrono-table th, .chrono-table td { border-bottom:1px solid var(--bezel,#33445a); padding:9px 6px; text-align:right; overflow-wrap:anywhere; }
+.chrono-table th:first-child, .chrono-table td:first-child { text-align:left; width:24%; }
+.chrono-table td:last-child { color:var(--muted,#93a0b2); font-size:10px; }
+.chrono-total { font:600 18px var(--mono,monospace); color:var(--goldhi,#ffd76a); font-variant-numeric:tabular-nums; }
+.chrono-dot { display:inline-block; width:7px; height:7px; border-radius:50%; margin-right:7px; background:var(--series); }
+@media(max-width:550px) { .chrono-switch small {display:none} .chrono-button {padding:8px} .chrono-controls .chrono-metric {margin-left:0} #chrono-view {padding:10px} }
+</style>
+<script>
+(() => {
+  'use strict';
+  const data = __CHRONO_SNAPSHOT__ || {};
+  const periods = [['h1','1 hour'],['h6','6 hours'],['since6','Since 6 a.m.'],['d1','24 hours'],['d7','7 days']];
+  const popup = document.querySelector('.preview');
+  const deck = document.getElementById('deck');
+  if (!popup && !deck) return;
+  const settingsKey = 'glideslope.chrono.v1';
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem(settingsKey) || '{}') || {}; } catch {}
+  const url = new URL(location.href);
+  let mode = url.searchParams.get('view') || saved.mode || 'glideslope';
+  let period = url.searchParams.get('period') || saved.period || 'd1';
+  if (!periods.some(([id]) => id === period)) period = 'd1';
+  let metric = saved.metric === 'work' ? 'work' : 'quota';
+  let meter = ['weekly_all','session','weekly_fable'].includes(saved.meter) ? saved.meter : 'weekly_all';
+  const nav = document.createElement('nav');
+  nav.className = 'chrono-switch'; nav.setAttribute('aria-label','Usage view');
+  nav.innerHTML = '<button type="button" class="chrono-button" data-view="glideslope">Glideslope</button><button type="button" class="chrono-button" data-view="chrono">Chrono</button><small>Budget position / elapsed usage</small>';
+  const view = document.createElement('section');
+  view.id = 'chrono-view'; view.setAttribute('aria-label','Chrono elapsed usage');
+  if (popup) { popup.querySelector('header').append(nav); popup.querySelector('header').after(view); }
+  else { deck.before(nav); deck.after(view); }
+  const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const number = n => Number.isFinite(n) ? new Intl.NumberFormat(undefined,{maximumFractionDigits:1}).format(n) : '—';
+  const compact = n => Number.isFinite(n) ? new Intl.NumberFormat(undefined,{notation:'compact',maximumFractionDigits:1}).format(n) : '—';
+  const money = n => Number.isFinite(n) ? new Intl.NumberFormat(undefined,{style:'currency',currency:'USD',maximumFractionDigits:2}).format(n) : '—';
+  const finite = n => typeof n === 'number' && Number.isFinite(n);
+  const colors = ['#d97757','#d4a27f','#a8404f','#c28b2c','#b8a1dd','#61bcb0','#1ba576','#5b9cff','#d1568f'];
+  const color = (name, i) => ({Codex:'#1ba576',Grok:'#5b9cff',Kimi:'#d1568f',Google:'#eab308'}[name] || colors[i % colors.length]);
+  function clock(value, date = false) {
+    if (!value || !Number.isFinite(new Date(value).getTime())) return 'unavailable';
+    return new Intl.DateTimeFormat(undefined,{...(data.timezone ? {timeZone:data.timezone} : {}),
+      ...(date ? {month:'short',day:'numeric'} : {}),hour:'numeric',minute:'2-digit',timeZoneName:'short'}).format(new Date(value));
+  }
+  function remember() {
+    try { localStorage.setItem(settingsKey,JSON.stringify({mode,period,metric,meter})); } catch {}
+    const next = new URL(location.href); next.searchParams.set('view',mode); next.searchParams.set('period',period);
+    try { history.replaceState(null,'',next); } catch {}
+  }
+  function chart(rows, span) {
+    const start = Date.parse(span.start), end = Date.parse(span.end);
+    const max = Math.max(1,...rows.map(r => finite(r.increase_pp) ? r.increase_pp : 0));
+    const x = t => 55 + 690 * (t-start)/(end-start), y = n => 175 - 145*n/max;
+    let svg = `<svg class="chrono-chart" viewBox="0 0 800 220" role="img" aria-label="Cumulative observed quota increase against local time">`;
+    for (let i=0;i<=4;i++) { const n=max*i/4; svg += `<path d="M55 ${y(n)} H745" stroke="#293442"/><text x="46" y="${y(n)+4}" text-anchor="end">${number(n)}</text>`; }
+    svg += '<text x="55" y="18">percentage points · observed increases</text>';
+    for (let i=0;i<=2;i++) { const t=start+(end-start)*i/2; svg += `<text x="${x(t)}" y="203" text-anchor="${i===0?'start':i===2?'end':'middle'}">${esc(clock(t,period==='d7'))}</text>`; }
+    rows.forEach((r,i) => {
+      if (!finite(r.increase_pp) || !r.points?.length) return;
+      const points = r.points.filter(p => finite(p[0]) && finite(p[1]) && p[0]>=start && p[0]<=end);
+      if (!points.length) return;
+      // Step only at observations; never spread a burst across an unobserved interval.
+      let path = `M${x(points[0][0])} ${y(points[0][1])}`;
+      points.slice(1).forEach(p => {path += ` H${x(p[0])} V${y(p[1])}`;});
+      const last = points[points.length-1];
+      svg += `<path d="${path}" fill="none" stroke="${color(r.display,i)}" stroke-width="2"><title>${esc(r.display)}: ${number(r.increase_pp)} pp observed</title></path><circle cx="${x(last[0])}" cy="${y(last[1])}" r="3" fill="${color(r.display,i)}"/>`;
+    });
+    return svg+'</svg>';
+  }
+  function render() {
+    nav.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed',String(b.dataset.view === mode)));
+    const active = mode === 'chrono'; view.hidden = !active; document.body.classList.toggle('chrono-active',active);
+    if (!active) { window.dispatchEvent(new Event('resize')); return; }
+    const span = data.chrono?.periods?.[period];
+    view.innerHTML = `<div class="chrono-controls" aria-label="Elapsed period">${periods.map(([id,label]) => `<button type="button" class="chrono-button" data-period="${id}" aria-pressed="${id===period}">${label}</button>`).join('')}<select class="chrono-metric" aria-label="Usage measurement"><option value="quota">Quota increase</option><option value="work">Tokens & API value</option></select></div>`;
+    view.querySelector('select').value = metric;
+    if (metric === 'quota') {
+      const rows = (span?.rows || []).filter(r => (r.meter_group || r.meter) === meter);
+      view.insertAdjacentHTML('beforeend',`<div class="chrono-title"><h2>Observed quota increase</h2><select aria-label="Quota meter"><option value="weekly_all">Weekly · all models</option><option value="session">Session</option><option value="weekly_fable">Weekly · Fable</option></select></div><p class="chrono-boundary">${span ? esc(clock(span.start,true)+' → '+clock(span.end,true)) : 'Sample history unavailable'}</p>${span ? chart(rows,span) : ''}<table class="chrono-table"><thead><tr><th>Account</th><th>Increase</th><th>Last observed</th><th>Coverage</th></tr></thead><tbody>${rows.map((r,i) => `<tr title="${esc(r.note)}"><td><span class="chrono-dot" style="--series:${color(r.display,i)}"></span>${esc(r.display)}</td><td>${finite(r.increase_pp)?number(r.increase_pp)+' pp':'—'}</td><td>${esc(clock(r.last_at))}</td><td>${esc(r.note || (r.partial?'Partial samples':'Sampled'))}</td></tr>`).join('') || '<tr><td colspan="4">No observations for this meter.</td></tr>'}</tbody></table><p class="chrono-note">Sampled increases, not exact consumption. Starts at the first reading inside the period. Resets, gaps and replenishment can hide usage. Each meter has its own quota; overlapping meters and account percentages are not added together.</p>`);
+      const select = view.querySelector('[aria-label="Quota meter"]'); select.value = meter;
+      select.addEventListener('change',() => {meter=select.value;remember();render();});
+    } else {
+      const spend = data.spend, total = spend?.totals?.[period], horizon = spend?.horizons?.[period];
+      const rows = (spend?.accounts || []).filter(a => a?.[period]);
+      const generated = Date.parse(spend?.generated_at || '');
+      const stale = !Number.isFinite(generated) || Date.now()-generated > 30*60*1000;
+      view.insertAdjacentHTML('beforeend',`<div class="chrono-title"><h2>Work recorded</h2><span class="chrono-total">${money(total?.usd)}</span></div><p class="chrono-boundary">${horizon?.start ? esc(clock(horizon.start,true)+' → '+clock(spend.generated_at,true)) : 'Period boundaries unavailable'}${stale?' · STALE LEDGER':''}</p><table class="chrono-table"><thead><tr><th>Account</th><th>API value</th><th>Tokens</th><th>Requests</th></tr></thead><tbody>${rows.map(a => `<tr><td>${esc(a.name)}</td><td>${money(a[period].usd)}</td><td>${compact(a[period].tokens)}</td><td>${number(a[period].requests)}</td></tr>`).join('') || '<tr><td colspan="4">This period is not available in the recorded ledger yet.</td></tr>'}${total ? `<tr><td>Total recorded</td><td>${money(total.usd)}</td><td>${compact(total.tokens)}</td><td>${number(total.requests)}</td></tr>` : ''}</tbody></table><p class="chrono-note">API-equivalent value is an estimate, not your subscription bill. Tokens cover priced records, including cache reads and writes. Covers records available to the ledger; collection and attribution gaps remain. Updated ${esc(clock(spend?.generated_at,true))}.</p>`);
+    }
+    view.querySelectorAll('[data-period]').forEach(b => b.addEventListener('click',() => {period=b.dataset.period;remember();render();}));
+    view.querySelector('[aria-label="Usage measurement"]').addEventListener('change',e => {metric=e.target.value;remember();render();});
+  }
+  nav.querySelectorAll('button').forEach(b => b.addEventListener('click',() => {mode=b.dataset.view;remember();render();}));
+  if (!['glideslope','chrono'].includes(mode)) mode='glideslope';
+  render();
+})();
+</script>

@@ -145,7 +145,7 @@ def test_build_attribution_buckets_pricing_and_grok_model_calls(tmp_path, monkey
 
     assert set(data) == {
         "generated_at", "collected_at", "first_request_at", "attribution", "attribution_basis",
-        "triggers", "totals", "machines", "accounts", "leverage", "providers", "meters", "daily",
+        "triggers", "totals", "horizons", "machines", "accounts", "leverage", "providers", "meters", "daily",
         "model_tokens", "pricing",
     }
     assert accounts["unattributed"]["all"]["requests"] == 1
@@ -323,7 +323,7 @@ def test_switch_log_attributes_without_usable_samples_db(
         {"records": [_request(
             "claude", "claude-sonnet-4-5", request_at, key="switch-only", inp=100
         )]},
-        now=request_at,
+        now=request_at + dt.timedelta(milliseconds=1),
         db=db,
         pricer=pricing.Pricer(lite={}),
     )

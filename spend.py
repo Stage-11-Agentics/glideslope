@@ -27,7 +27,9 @@ import turn_trigger
 from quarantine import hide_quarantined
 
 
-HORIZONS = ("d1", "d7", "d30", "d90", "all")
+HORIZONS = ("h1", "h6", "since6", "d1", "d7", "d30", "d90", "all")
+HORIZON_LABELS = {"h1": "1 h", "h6": "6 h", "since6": "since 6 AM", "d1": "24 h",
+                  "d7": "7 d", "d30": "30 d", "d90": "90 d", "all": "all time"}
 MODEL_HORIZONS = ("d1", "d7", "d30", "all")
 # How a Claude request found its account, strongest evidence first. "unowned org",
 # "unseen token" and "none" stay unattributed.
@@ -491,6 +493,24 @@ def _pricing_meta(pricer: pricing.Pricer, evidence: collections.Counter,
     }
 
 
+def period_cutoffs(now: dt.datetime, timezone: dt.tzinfo) -> dict[str, int]:
+    """Elapsed periods end at now; the day starts at the most recent local 6 AM.
+
+    Calendar arithmetic in the named zone preserves the prior day's DST offset.
+    Rolling hour/day periods use timestamps so their elapsed length stays fixed.
+    """
+    now_ms = int(now.timestamp() * 1000)
+    local = now.astimezone(timezone)
+    start = local.replace(hour=6, minute=0, second=0, microsecond=0)
+    if start > local:
+        start -= dt.timedelta(days=1)
+    return {
+        "h1": now_ms - 3_600_000, "h6": now_ms - 6 * 3_600_000,
+        "since6": int(start.timestamp() * 1000),
+        **{f"d{days}": now_ms - days * 86_400_000 for days in (1, 7, 30, 90)},
+    }
+
+
 def build(collection: dict, now: dt.datetime | None = None, db: Path | None = None,
           pricer: pricing.Pricer | None = None) -> dict[str, Any]:
     """Build the complete spend contract from a minimal collector payload."""
@@ -503,12 +523,7 @@ def build(collection: dict, now: dt.datetime | None = None, db: Path | None = No
     token_evidence = _token_evidence(db.parent / TOKEN_EVIDENCE_NAME)
     basis_totals: dict[tuple[str, str], list] = collections.defaultdict(lambda: [0.0, 0])
     trigger_tally = TriggerTally()
-    cutoffs = {
-        "d1": now_ms - 24 * 60 * 60 * 1000,
-        "d7": now_ms - 7 * 24 * 60 * 60 * 1000,
-        "d30": now_ms - 30 * 24 * 60 * 60 * 1000,
-        "d90": now_ms - 90 * 24 * 60 * 60 * 1000,
-    }
+    cutoffs = period_cutoffs(now, glideslope.LOCAL_TZ)
 
     names = _account_names()
     payers = names + ["Codex", "Grok", "unattributed"]
@@ -550,6 +565,8 @@ def build(collection: dict, now: dt.datetime | None = None, db: Path | None = No
             ms = int(ms) if ms is not None else None
         except (TypeError, ValueError, OverflowError):
             ms = None
+        if ms is not None and ms >= now_ms:
+            continue
         if ms is not None:
             first_ms = ms if first_ms is None else min(first_ms, ms)
         split = tuple(max(0, int(record.get(key) or 0)) for key in ("in", "out", "cr", "cw5", "cw1"))
@@ -742,6 +759,12 @@ def build(collection: dict, now: dt.datetime | None = None, db: Path | None = No
         },
         "triggers": {horizon: trigger_tally.dump(horizon) for horizon in MODEL_HORIZONS},
         "totals": {horizon: totals[horizon].dump() for horizon in HORIZONS},
+        "horizons": {
+            horizon: {"label": HORIZON_LABELS[horizon],
+                      "start": _iso(cutoffs[horizon]) if horizon in cutoffs else None,
+                      "end": now.isoformat()}
+            for horizon in HORIZONS
+        },
         "machines": {
             machine: {horizon: by_machine[(machine, horizon)].dump() for horizon in ("d7", "d30", "all")}
             for machine in sorted(machines)

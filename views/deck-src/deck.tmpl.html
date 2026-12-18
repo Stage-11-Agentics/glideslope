@@ -35,17 +35,20 @@
     --codex: #1ba576;   --codex-hot: #4cd9a8;
     --kimi: #d1568f;    --kimi-hot: #f28cba;
     --grok: #5b9cff;    --grok-hot: #8eb8ff;
+    --google: #eab308;  --google-hot: #fde047;
     --router: #8d68e8;  --router-hot: #b499f5;
 
     /* the window class is its own axis — neither identity nor alarm — so both
-       hues belong to no account and no status. Violet never meets OpenRouter's
-       purple: OpenRouter carries no window class and never enters the register.
-       Neither hue is cyan (TRAILING GLIDESLOPE) or the -hot orange (AHEAD),
-       which are the words these very rows say about a position. */
-    --window-week:    #a78bfa;   /* violet — the 7 DAY budget    */
-    --window-session: #f5b74e;   /* amber  — the 5 HOUR throttle */
+       hues belong to no account and no status. Fable's purple never meets
+       OpenRouter's: OpenRouter carries no window class and never enters the register.
+       Neither hue is the -hot orange (AHEAD); the 5 HOUR teal sits greener than
+       the TRAILING cyan, the pairing the popup's Fable chip carried from 2026-09-11.
+       Operator palette 2026-10-30: 7 DAY yellow, Fable purple. */
+    --window-week:    #facc15;   /* yellow — the 7 DAY budget    */
+    --window-session: #2dd4bf;   /* teal   — the 5 HOUR throttle */
+    --window-fable:   #a78bfa;   /* purple — the Fable weekly (2026-10-30) */
 
-    --fable-ink: #f3c98b;       /* Fable dollars — warm gold, never an account hue */
+    --fable-ink: #c4b5fd;       /* Fable dollars — light purple, the Fable hue, never an account hue */
     --pace: #e8eef6;            /* the ◆ — neutral ink, never a series color */
     /* the pooled read wears the ◆ ink rather than a hue, so it needs the -hot
        companion every series has: without one it falls through COLOR_KEYS to
@@ -125,6 +128,11 @@
     background: color-mix(in oklab, var(--window-week) 18%, transparent);
     border-color: color-mix(in oklab, var(--window-week) 45%, transparent);
     color: var(--window-week);
+  }
+  .wclass--fable {
+    background: color-mix(in oklab, var(--window-fable) 18%, transparent);
+    border-color: color-mix(in oklab, var(--window-fable) 45%, transparent);
+    color: var(--window-fable);
   }
   .wclass--session {
     background: transparent;
@@ -1155,13 +1163,13 @@ if (!SNAP) {
    without a token of its own it would fall through to OpenRouter's purple. It
    wears the ◆ ink, which is what the pool has always been drawn in. */
 const COLOR_KEYS = { Alpha: "alpha", Bravo: "bravo", Charlie: "charlie", Delta: "delta",
-                     Codex: "codex", Kimi: "kimi", Grok: "grok", OpenRouter: "router",
+                     Codex: "codex", Kimi: "kimi", Grok: "grok", Google: "google", OpenRouter: "router",
                      Pool: "pace" };
 const ck = d => COLOR_KEYS[d] || "router";
 const prettyLabel = s => (s || "").replace("GPT-5.3-Codex-Spark", "Spark");
 const pname = p => p.provider === p.display ? p.display : `${p.provider} · ${p.display}`;
 const familyFor = provider => provider === "Claude" ? "Anthropic" : (provider || "Other");
-const familyRank = family => ({ Anthropic: 0, Codex: 1, Kimi: 2, Grok: 3 }[family] ?? 4);
+const familyRank = family => ({ Anthropic: 0, Codex: 1, Kimi: 2, Grok: 3, Google: 4 }[family] ?? 5);
 
 /* ── named meters ─────────────────────────────────────────────────────────────
    A named meter is a per-model quota riding inside its account's own 7 DAY
@@ -1188,7 +1196,7 @@ const NAMED_METER_BY_ID = new Map(NAMED_METERS.map(m => [m.meter, m]));
    OUTLINE says which window, the LETTER says whose. Circle = 7 DAY budget,
    diamond = 5 HOUR throttle, triangle = Fable (operator, 2026-11-03) — the same badge the popup preview
    and the CLI tables wear. One geometry feeds the plot and the register. */
-const BADGE_LETTERS = { Alpha: "A", Bravo: "B", Charlie: "C", Delta: "D", Codex: "X", Kimi: "K", Grok: "G" };
+const BADGE_LETTERS = { Alpha: "A", Bravo: "B", Charlie: "C", Delta: "D", Codex: "X", Kimi: "K", Grok: "G", Google: "U" };
 const badgeLetter = display => BADGE_LETTERS[display] || String(display || "?").charAt(0).toUpperCase();
 const badgeShape = w => w.id === "weekly_fable" ? "triangle" : w.minutes === 300 ? "diamond" : "circle";
 /* `size` is the circle's radius; the diamond and triangle are scaled so the
@@ -1219,9 +1227,11 @@ function badgeSVG(p, w, px = 17) {
 const windowClass = w => w.minutes === 300 ? "5 HOUR" : "7 DAY";
 /* the class word is chipped wherever it is named, so the eye sorts budgets
    from throttles before it reads either — the scope beside it stays prose */
-const wclass = (label, session) =>
-  `<span class="wclass ${session ? "wclass--session" : "wclass--week"}">${label}</span>`;
-const windowChip = w => wclass(windowClass(w), w.minutes === 300);
+const wclass = (label, kind) =>
+  `<span class="wclass wclass--${kind === true ? "session" : kind || "week"}">${label}</span>`;
+/* Fable keeps its 7 DAY clock word but wears its own purple (operator, 2026-10-30) */
+const windowChip = w => wclass(windowClass(w),
+  w.minutes === 300 ? "session" : w.id === "weekly_fable" ? "fable" : "week");
 /* the registered named meters answer for themselves; Spark is named here
    because it still appears in the full ledger, which is not the frame's business */
 const windowScope = w => NAMED_METER_BY_ID.get(w.id)?.model
@@ -1403,7 +1413,7 @@ const PLOT_FACETS = [
   { id: "session", label: "5 HOUR", on: true, colour: "window-session",
     hint: "The five-hour throttles — a ceiling you wait out, never a budget" },
   ...NAMED_METERS.map(m => ({
-    id: m.meter, label: m.model.toUpperCase(), on: true, colour: "ink-2",
+    id: m.meter, label: m.model.toUpperCase(), on: true, colour: "window-fable",
     hint: `${m.model}'s own weekly budget, inside each account's 7 DAY clock — `
         + `marked ${m.code} on the frame`,
   })),
@@ -2421,8 +2431,8 @@ function render() {
       : v >= 100 ? `$${Math.round(v).toLocaleString("en-US")}`
       : `$${v.toFixed(2)}`;
     const tok = v => v == null ? "—" : v >= 1e9 ? `${(v / 1e9).toFixed(1)}B` : v >= 1e6 ? `${(v / 1e6).toFixed(0)}M` : `${Math.round(v / 1e3)}k`;
-    const accVar = n => ({ Alpha: "--alpha", Bravo: "--bravo", Charlie: "--charlie", Delta: "--delta", Codex: "--codex", Kimi: "--kimi", Grok: "--grok" })[n] || "--muted-2";
-    const hotVar = n => ({ Alpha: "--alpha-hot", Bravo: "--bravo-hot", Charlie: "--charlie-hot", Delta: "--delta-hot", Codex: "--codex-hot", Kimi: "--kimi-hot", Grok: "--grok-hot" })[n] || "--muted";
+    const accVar = n => ({ Alpha: "--alpha", Bravo: "--bravo", Charlie: "--charlie", Delta: "--delta", Codex: "--codex", Kimi: "--kimi", Grok: "--grok", Google: "--google" })[n] || "--muted-2";
+    const hotVar = n => ({ Alpha: "--alpha-hot", Bravo: "--bravo-hot", Charlie: "--charlie-hot", Delta: "--delta-hot", Codex: "--codex-hot", Kimi: "--kimi-hot", Grok: "--grok-hot", Google: "--google-hot" })[n] || "--muted";
     const emptySpend = note => `<div class="section-head"><span class="kicker">API-equivalent spend</span></div>
         <div class="spend-empty">${note}</div>`;
     if (!S || !S.totals || !S.totals.all) {
@@ -2474,7 +2484,7 @@ function render() {
             <span class="legend">F = the Fable share</span></div>
           <table class="spend-table burn-table">
             <thead><tr><th>Provider</th>${BURN_H.map(([h, l]) => `<th title="${esc((H[h] || {}).start ? "from " + fmtAt(H[h].start) : "")}">${esc(((H[h] || {}).label) || l)}${h === "since6" && (H[h] || {}).start ? `<small>${esc(fmtAt(H[h].start))}</small>` : ""}</th>`).join("")}</tr></thead>
-            <tbody>${burnRow("Anthropic", "--alpha")}${burnRow("Codex", "--codex")}${burnRow("Kimi", "--kimi")}${burnRow("Grok", "--grok")}${burnRow("Total", "--muted-2", "sum")}</tbody>
+            <tbody>${burnRow("Anthropic", "--alpha")}${burnRow("Codex", "--codex")}${burnRow("Kimi", "--kimi")}${burnRow("Grok", "--grok")}${burnRow("Google", "--google")}${burnRow("Total", "--muted-2", "sum")}</tbody>
           </table>
         </div>`;
 
@@ -2515,7 +2525,7 @@ function render() {
          share of each account drawn in its hot shade on top of the rest */
       const D = S.daily || { days: [], series: {} };
       const days = D.days || [];
-      const order = ["Alpha", "Bravo", "Charlie", "Delta", "Codex", "Kimi", "Grok", "unattributed"];
+      const order = ["Alpha", "Bravo", "Charlie", "Delta", "Codex", "Kimi", "Grok", "Google", "unattributed"];
       const segs = [];
       for (const n of order) {
         if (D.series[n]) segs.push({ key: n, name: n, color: `var(${accVar(n)})`, op: n === "unattributed" ? .55 : .78 });
@@ -2572,8 +2582,8 @@ function render() {
     const el = document.createElement("section");
     el.className = "module model-mod";
     const HORIZONS = [["d1", "24h"], ["d7", "7d"], ["d30", "30d"]];
-    const PROVIDERS = ["Claude", "Codex", "Grok", "Kimi"];
-    const provVar = n => ({ Claude: "--alpha", Codex: "--codex", Kimi: "--kimi", Grok: "--grok" })[n] || "--muted-2";
+    const PROVIDERS = ["Claude", "Codex", "Grok", "Kimi", "Google"];
+    const provVar = n => ({ Claude: "--alpha", Codex: "--codex", Kimi: "--kimi", Grok: "--grok", Google: "--google" })[n] || "--muted-2";
     const tok = v => !v ? `<span class="nil">—</span>`
       : v >= 1e9 ? `${(v / 1e9).toFixed(2)}B` : v >= 1e6 ? `${(v / 1e6).toFixed(1)}M`
       : v >= 1e3 ? `${(v / 1e3).toFixed(1)}k` : `${v}`;
@@ -2592,6 +2602,8 @@ function render() {
         return [m[2] ? title(m[2]) : "GPT", m[1]];
       if ((m = bare.match(/^grok-(\d+(?:\.\d+)?)(?:-(.+))?$/)))
         return [m[2] ? title(m[2]) : "Grok", m[1]];
+      if ((m = bare.match(/^gemini-(\d+(?:\.\d+)?)(?:-(.+))?$/)))
+        return [m[2] ? title(m[2]) : "Gemini", m[1]];
       return [bare, ""];
     };
     const pct = (a, b) => b ? `${(100 * a / b).toFixed(a / b < 0.1 ? 1 : 0)}%` : "";

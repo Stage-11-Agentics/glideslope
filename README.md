@@ -78,6 +78,12 @@ a menu bar, a side panel, a dashboard cell: not shipped. the popup was drawn for
 <p align="center"><img src="docs/screenshots/deck-ledger.png" alt="the Detail view ledger: every window of every account as a burn clock, with state, reset and freshness"></p>
 <p align="center"><sub><i>the ledger. every window of every account as a burn clock: used against the ◆ mark, its state, its reset, and how fresh the read is. the footer prices every token at list, never money spent: on the afternoon this page was written the Claude line read $14,885 API-equivalent on $600/mo of plans. 24.8×.</i></sub></p>
 
+## Chrono view.
+
+The popup and Detail view have a **Glideslope / Chrono** switch. Chrono shows elapsed usage over 1 hour, 6 hours, since the most recent local 6 a.m., 24 hours or 7 days. The selected view and period survive refreshes.
+
+**Quota increase** plots cumulative observed percentage-point increases on a clock, separately for each account and meter. It is a conservative sample-based reading: missing boundary samples, resets and replenishment can hide consumption. Missing data remains unknown, and overlapping quota meters are never summed. **Tokens & API value** shows the corresponding priced-request ledger totals, with its own collection time. API-equivalent value is an estimate, not a subscription bill. An older or external ledger without a selected period shows unavailable until its producer supplies it.
+
 ## API-equivalent spend.
 
 run `python3 spend.py --print` from a clone, or `glideslope-spend --print` after package install. it prints combined dollar totals for 24 hours, 7 days, 30 days and all time, plus 7-day, 30-day and all-time rows for each Claude account, Codex, Grok and unattributed spend. Claude and Codex tokens are valued at API list rates; Grok uses its CLI's own cost ticks. these are estimates, not a bill. the sampler runs it at most every 15 minutes by default; a cold first run reads the whole transcript history and may take a minute or two. see the [spend contract](PROVIDERS.md#api-equivalent-spend).
@@ -120,7 +126,7 @@ running sessions never move, and nothing here stores a token. `claude-account --
 
 in the popup, a click on a Claude row switches to it. an account that is not fully set up wears a quiet ⓘ after its countdown, and the dialog lists what it lacks:
 
-- **a login on this machine**, so a switch is one click. **Sign in** opens claude.ai in your browser with the account's email filled in (`claude auth login --email`); approve it there and a banner confirms which account landed. from a terminal: `tools/claude-login-pane <account>`, or `--default` to move every session in the shared home.
+- **a login on this machine**, so a switch is one click. **Sign in** opens claude.ai in your browser with the account's email filled in (`claude auth login --email`); approve it there and a banner confirms which account landed. from a terminal: `tools/claude-login-pane <account>`, or `--default` to switch sessions using the shared login. Sessions launched with a setup token keep their own credentials.
 - **a meter token**, so its numbers stay live while nobody is logged in to it. without one, an idle account's meters go stale and you cannot judge it before switching. `tools/add-meter-token <account>` mints one through the same browser approval, verifies it bills that account, and places it on your always-on satellite without ever showing it (details: [`PROVIDERS.md`](PROVIDERS.md), Meter tokens).
 
 one honest gap: we only jump between Claude accounts, so `claude-account` only knows Claude. multi-account switching for Codex is not built. it is the same shape, one login home per account, and it should be a short job for your agent. we would welcome that pull request.
