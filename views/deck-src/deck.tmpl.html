@@ -1224,7 +1224,8 @@ function badgeSVG(p, w, px = 17) {
     + shape + `<text x="${c}" y="${(c + dy).toFixed(2)}">${esc(badgeLetter(p.display))}</text></svg>`;
 }
 
-const windowClass = w => w.minutes === 300 ? "5 HOUR" : "7 DAY";
+const windowClass = w => w.minutes === 300 ? "5 HOUR"
+  : w.minutes > 10080 && w.minutes % 1440 === 0 ? `${w.minutes / 1440} DAY` : "7 DAY";
 /* the class word is chipped wherever it is named, so the eye sorts budgets
    from throttles before it reads either — the scope beside it stays prose */
 const wclass = (label, kind) =>

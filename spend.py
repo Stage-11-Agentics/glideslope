@@ -230,7 +230,7 @@ def _read_sample_state(
     meter_windows: dict[str, dict[str, Any]] = {}
     for provider, alias, meter, _pct, minutes, resets_at, _observed_at, _plan in latest_meters:
         display = aliases.get(str(alias)) if provider == "Claude" else provider
-        if (not display or provider not in ("Claude", "Codex", "Grok")
+        if (not display or provider not in ("Claude", "Codex", "Grok", "Google")
                 or not isinstance(minutes, int) or minutes <= 0):
             continue
         end_ms = _iso_ms(resets_at)
@@ -267,6 +267,8 @@ def _family(model: str | None) -> str:
         return "gpt"
     if "grok" in value:
         return "grok"
+    if "gemini" in value:
+        return "gemini"
     return "other"
 
 
@@ -526,7 +528,7 @@ def build(collection: dict, now: dt.datetime | None = None, db: Path | None = No
     cutoffs = period_cutoffs(now, glideslope.LOCAL_TZ)
 
     names = _account_names()
-    payers = names + ["Codex", "Grok", "unattributed"]
+    payers = names + ["Codex", "Grok", "Google", "unattributed"]
     totals = collections.defaultdict(Bucket)
     by_payer = collections.defaultdict(Bucket)
     by_model = collections.defaultdict(Bucket)
@@ -556,7 +558,7 @@ def build(collection: dict, now: dt.datetime | None = None, db: Path | None = No
         if not isinstance(record, (dict, spend_collect.RequestRecord)):
             continue
         tool = record.get("tool")
-        provider = {"claude": "Claude", "codex": "Codex", "grok": "Grok"}.get(tool)
+        provider = {"claude": "Claude", "codex": "Codex", "grok": "Grok", "google": "Google"}.get(tool)
         if provider is None:
             continue
         model = str(record.get("model") or "unknown")
@@ -659,13 +661,13 @@ def build(collection: dict, now: dt.datetime | None = None, db: Path | None = No
 
     accounts = []
     for name in payers:
-        provider = name if name in ("Codex", "Grok") else "Claude"
+        provider = name if name in ("Codex", "Grok", "Google") else "Claude"
         entry: dict[str, Any] = {"name": name, "provider": provider}
         for horizon in HORIZONS:
             entry[horizon] = by_payer[(name, horizon)].dump()
         entry["models"] = {
             family: by_model[(name, family, "all")].dump()
-            for family in ("fable", "opus", "sonnet", "haiku", "gpt", "grok", "other")
+            for family in ("fable", "opus", "sonnet", "haiku", "gpt", "grok", "gemini", "other")
             if by_model[(name, family, "all")].requests
         }
         window = windows.get(name)
@@ -692,7 +694,8 @@ def build(collection: dict, now: dt.datetime | None = None, db: Path | None = No
         plan = plans.get(name)
         if plan is None:
             plan = glideslope.CODEX_PLAN if name == "Codex" else (
-                glideslope.GROK_PLAN if name == "Grok" else glideslope.CLAUDE_PLAN
+                glideslope.GROK_PLAN if name == "Grok" else (
+                    glideslope.GOOGLE_PLAN if name == "Google" else glideslope.CLAUDE_PLAN)
             )
         entry["plan_tier"] = plan
         accounts.append(entry)
@@ -714,7 +717,7 @@ def build(collection: dict, now: dt.datetime | None = None, db: Path | None = No
 
     providers: dict[str, dict] = {}
     for group, members in (("Anthropic", names + ["unattributed"]), ("Codex", ["Codex"]),
-                           ("Grok", ["Grok"])):
+                           ("Grok", ["Grok"]), ("Google", ["Google"])):
         providers[group] = {}
         for horizon in HORIZONS:
             bucket = Bucket()

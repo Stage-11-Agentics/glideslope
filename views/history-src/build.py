@@ -97,7 +97,7 @@ METERS = {
     ("Kimi", "session"):          ("5 HOUR", "", "session", 2),
     ("Grok", "weekly_all"):       ("7 DAY", "all models", "week", 0),
     ("Grok", "session"):          ("5 HOUR", "", "session", 2),
-    ("Google", "weekly_all"):     ("7 DAY", "all models", "week", 0),
+    ("Google", "weekly_all"):     ("30 DAY", "all models", "week", 0),
     ("Google", "session"):        ("5 HOUR", "", "session", 2),
 }
 FAMILY_RANK = {"Claude": 0, "Codex": 1, "Kimi": 2, "Grok": 3, "Google": 4}

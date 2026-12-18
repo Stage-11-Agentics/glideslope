@@ -33,6 +33,9 @@ CLAUDE_PRICES = {
     "claude-sonnet-4-5": (3, 15, 0.3, 3.75, 6),
     "claude-haiku-4-5": (1, 5, 0.1, 1.25, 2),
 }
+# Google's list rates per million tokens (input, output, cache read, cache write 5m, 1h),
+# as LiteLLM publishes them under gemini/ and vertex_ai/ (checked 2026-12-17). Used only when
+# the bare model id is missing from the refreshed price table.
 GEMINI_FALLBACK_PRICES = {
     "gemini-4-carbon": (4.0, 20.0, 0.2, 4.0, 4.0),
     "gemini-4-argon": (4.0, 20.0, 0.2, 4.0, 4.0),

@@ -2328,6 +2328,13 @@ def google_login_email(db_path: Path | None = None) -> str | None:
     return None
 
 
+def _google_window_label(minutes: int) -> str:
+    """Name the allowance by its real length; Google's is monthly, not weekly."""
+    if minutes % 1440 == 0 and minutes != 10_080:
+        return f"{minutes // 1440}-day · all models"
+    return "Weekly · all models" if minutes == 10_080 else "All models"
+
+
 def query_google(*, timeout_seconds: float = 15.0, executable: str | None = None) -> dict[str, Any]:
     """Read the Google AI Ultra allowance through `omp usage --provider google-ai-ultra --json`."""
     exe = (
@@ -2424,21 +2431,18 @@ def normalize_google(payload: dict[str, Any], observed_at: dt.datetime) -> dict[
                 minutes = max(1, round(duration_ms / 60_000))
             else:
                 minutes = GOOGLE_ALLOWANCE_MINUTES
+            # The binding row wins whole: its percent, reset and window length
+            # describe one window. Mixing fields across rows invents a window.
             if best_used is None or used > best_used or (used == best_used and best_reset is None and reset is not None):
                 best_used = used
                 best_reset = reset
                 best_minutes = minutes
-            else:
-                if best_reset is None and reset is not None:
-                    best_reset = reset
-                if (best_minutes is None or best_minutes == GOOGLE_ALLOWANCE_MINUTES) and minutes != GOOGLE_ALLOWANCE_MINUTES:
-                    best_minutes = minutes
         assert best_used is not None
         final_minutes = best_minutes if best_minutes is not None else GOOGLE_ALLOWANCE_MINUTES
         limit = {
             "meter_id": "weekly_all",
             "slot": "primary",
-            "label": "Weekly · all models",
+            "label": _google_window_label(final_minutes),
             "used_percent": round(max(0.0, min(100.0, best_used)), 6),
             "window_minutes": final_minutes,
             "resets_at": best_reset,
@@ -2460,7 +2464,7 @@ def normalize_google(payload: dict[str, Any], observed_at: dt.datetime) -> dict[
         limit = {
             "meter_id": "weekly_all",
             "slot": "primary",
-            "label": "Weekly · all models",
+            "label": _google_window_label(GOOGLE_ALLOWANCE_MINUTES),
             "used_percent": 0.0,
             "window_minutes": GOOGLE_ALLOWANCE_MINUTES,
             "resets_at": None,
