@@ -652,6 +652,7 @@ the reset banner say so. A clear whose samples have no plan stays a plain RESET.
 | Units | percent (`100 - remainingPercentage`). Google's proto3 JSON omits `quotaItems` (`{}`) when an eligible account has not yet consumed a countable percentage of its allowance; `omp` reports the authenticated account under `accountsWithoutUsage`, which normalizes to `0%` unanchored (`not started`) |
 | Credential | none held or refreshed by Glideslope; `omp` owns its OAuth + DPoP grant in `~/.omp/agent/agent.db`, and Glideslope reads `omp usage` output (plus the login email for satellite `holds`) |
 | Probe | `python3 tools/google_probe.py` |
+| omp | The `google-ai-ultra` provider needs an omp that has it (19.x; 16.x lists the login but never queries). `[google] omp_command` names another omp (argv prefix), `agent_dir` the omp home holding the login (sets `PI_CODING_AGENT_DIR` and the store read for login status), `omp_env` extra environment, and `session_dirs` extra transcript roots for spend |
 
 Response shape from `omp usage --provider google-ai-ultra --json`:
 
@@ -697,6 +698,10 @@ Three things about this payload that the reader must not get wrong:
    account has 0% burn on its allowance. `omp` lists that authenticated account in
    `accountsWithoutUsage` with `reports: []`, which normalizes to `0%` with `resets_at: None`
    and `anchored: False` (`not started`).
+   omp files a failed quota request the same way (it logs a warning and reports nothing),
+   so an empty read is `0%` only while omp's store holds a live AI Ultra login (status columns
+   only: a row with no `disabled_cause`). Without one the allowance is unread, with a warning to
+   sign in again. Google asks for a new sign-in every 7 days.
 3. **Reset timestamps in `omp` are epoch milliseconds.** When `window.durationMs` is absent on
    the allowance window, the window duration defaults to `GOOGLE_ALLOWANCE_MINUTES` (43,200 minutes,
    30 days); when `durationMs` is present, `round(durationMs / 60_000)` is used.
