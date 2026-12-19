@@ -312,7 +312,23 @@ GOOGLE_ALLOWANCE_MINUTES = 43_200  # 30 days in minutes
 # `omp usage` spawns a CLI that took 6.6 s and 10.5 s on 2026-12-13; a monthly
 # allowance moves slowly, so one live read per two minutes serves every caller.
 GOOGLE_CACHE_SECONDS = 120
-OMP_AGENT_DB = Path.home() / ".omp" / "agent" / "agent.db"
+# Which omp reads the allowance, and which omp home holds the login. The AI Ultra provider
+# needs an omp that has it (19.x); a second omp install or home is named here:
+#   [google] omp_command = ["/path/to/bun", "--no-install", "/path/to/omp/dist/cli.js"]
+#            agent_dir   = "/path/to/omp/home"        # sets PI_CODING_AGENT_DIR for that omp
+#            omp_env     = { OMP_AUTH_ENCRYPT = "0" } # extra environment for that omp
+_GOOGLE_COMMAND = _config_table("google").get("omp_command")
+GOOGLE_OMP_COMMAND: list[str] | None = (
+    [str(part) for part in _GOOGLE_COMMAND]
+    if isinstance(_GOOGLE_COMMAND, list) and _GOOGLE_COMMAND else None)
+GOOGLE_OMP_ENV: dict[str, str] = {
+    str(key): str(value) for key, value in (_config_table("google").get("omp_env") or {}).items()
+} if isinstance(_config_table("google").get("omp_env"), dict) else {}
+_GOOGLE_AGENT_DIR = _config_table("google").get("agent_dir")
+OMP_AGENT_DIR = _config_path(_GOOGLE_AGENT_DIR, Path.home() / ".omp" / "agent")
+if _GOOGLE_AGENT_DIR:
+    GOOGLE_OMP_ENV.setdefault("PI_CODING_AGENT_DIR", str(OMP_AGENT_DIR))
+OMP_AGENT_DB = OMP_AGENT_DIR / "agent.db"
 
 
 class PositionError(RuntimeError):
@@ -2297,6 +2313,40 @@ def grok_accounts(position: dict[str, Any]) -> list[dict[str, Any]]:
 
 # ---------------------------------------------------------------- Google
 
+def google_login_live(db_path: Path | None = None) -> bool | None:
+    """Whether omp holds a usable AI Ultra login: True, False (expired, revoked or absent),
+    or None when the store cannot be read. Reads status columns only, never the credential."""
+    path = db_path or OMP_AGENT_DB
+    if not Path(path).exists():
+        return False
+    try:
+        with sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5) as con:
+            row = con.execute(
+                "SELECT COUNT(*) FROM auth_credentials "
+                "WHERE provider = 'google-ai-ultra' AND disabled_cause IS NULL"
+            ).fetchone()
+    except (sqlite3.Error, OSError):
+        return None
+    return bool(row and row[0])
+
+
+def google_unread_without_login(accounts: list[dict[str, Any]], live: bool | None,
+                                warnings: list[str]) -> None:
+    """Google sends no numbers below a countable percent, and omp files a failed read the same
+    way, so an empty read is 0% only while the login is live. Otherwise it is unread."""
+    if live:
+        return
+    blank = [limit for account in accounts if account.get("provider") == "Google"
+             for limit in account.get("limits", []) if not limit.get("anchored")]
+    for limit in blank:
+        limit["used_percent"] = None
+    if blank:
+        warnings.append("Google: omp holds no live AI Ultra login, so the allowance is unread; "
+                        "sign in again in omp (/login > Google > Sign in with Google (AI Ultra))"
+                        if live is False else
+                        "Google: omp's login store is unreadable, so the allowance is unread")
+
+
 def google_login_email(db_path: Path | None = None) -> str | None:
     """Who this machine's omp Google AI Ultra login is signed in as — identity only, no token use."""
     path = db_path or OMP_AGENT_DB
@@ -2337,6 +2387,8 @@ def _google_window_label(minutes: int) -> str:
 
 def query_google(*, timeout_seconds: float = 15.0, executable: str | None = None) -> dict[str, Any]:
     """Read the Google AI Ultra allowance through `omp usage --provider google-ai-ultra --json`."""
+    if executable is None and GOOGLE_OMP_COMMAND:
+        return _run_omp_usage(GOOGLE_OMP_COMMAND, timeout_seconds)
     exe = (
         executable
         or shutil.which("omp")
@@ -2348,14 +2400,18 @@ def query_google(*, timeout_seconds: float = 15.0, executable: str | None = None
     )
     if not exe:
         raise PositionError("Google: omp is not on PATH")
+    return _run_omp_usage([exe], timeout_seconds)
+
+
+def _run_omp_usage(command: list[str], timeout_seconds: float) -> dict[str, Any]:
     try:
         result = subprocess.run(
-            [exe, "usage", "--provider", "google-ai-ultra", "--json"],
+            [*command, "usage", "--provider", "google-ai-ultra", "--json"],
             capture_output=True,
             text=True,
             timeout=timeout_seconds,
             check=False,
-            env={**os.environ, "CMUX_OMP_HOOKS_DISABLED": "1"},
+            env={**os.environ, "CMUX_OMP_HOOKS_DISABLED": "1", **GOOGLE_OMP_ENV},
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise PositionError(f"Google: omp usage failed: {exc}") from exc
@@ -4829,6 +4885,8 @@ def gather(args: argparse.Namespace) -> tuple[dt.datetime, list[dict[str, Any]],
             saved=getattr(args, "google_snapshot", None), now=now, warnings=warnings,
             fresh_seconds=GOOGLE_CACHE_SECONDS,
         ))
+        if not getattr(args, "google_snapshot", None):
+            google_unread_without_login(accounts, google_login_live(), warnings)
         reconcile_shared_logins(accounts, "Google", google_login_email(), satellites, warnings)
 
     openrouter: dict[str, Any] | None = None

@@ -1812,10 +1812,13 @@ const accountMarkHTML = account => {
 const registerNameHTML = (account, window, session = window.window_minutes === 300) => {
   const countdown = resetCountdown(window);
   const cls = isFable(window) ? "fable" : session ? "session" : "weekly";
-  const word = isFable(window) ? "F" : session ? "5H" : "7D";
+  /* a 30-day allowance (Google AI Ultra) is "1M": two glyphs, so the chip column holds */
+  const monthly = !session && window.window_minutes >= 40_320;
+  const word = isFable(window) ? "F" : session ? "5H" : monthly ? "1M" : "7D";
+  const tip = monthly ? ` title="${Math.round(window.window_minutes / 1440)}-day allowance"` : "";
   return `<span class="reg-account">${escapeHTML(account.display)}${accountMarkHTML(account)}</span> ` +
     `<span class="reg-window">` +
-      `<span class="window-chip ${cls}">${word}</span>` +
+      `<span class="window-chip ${cls}"${tip}>${word}</span>` +
       `${window.resets_at ? ":" : ""}</span> ` +
     `<span class="reg-clock${countdown == null ? " missing" : ""}">` +
       `${countdown == null ? "—" : escapeHTML(countdown)}</span>` + resetChipHTML(window);

@@ -160,6 +160,18 @@ def _request_files(root: Path) -> list[Path]:
     return sorted(path for path in root.rglob("*.jsonl") if path.is_file())
 
 
+def google_session_roots(home: Path) -> list[Path]:
+    """omp's own transcript root, plus any `[google] session_dirs` (a second omp home or a
+    harness that saves sessions elsewhere). Only provider rows for Google are ever read."""
+    import glideslope
+
+    roots = [home / ".omp" / "agent" / "sessions"]
+    extra = glideslope._config_table("google").get("session_dirs")
+    if isinstance(extra, list):
+        roots += [Path(os.path.expanduser(str(item))) for item in extra if item]
+    return roots
+
+
 def claude_project_roots(home: Path | None = None) -> list[Path]:
     """Find the default transcript root and real profile roots without using profile names."""
     home = Path.home() if home is None else Path(home)
@@ -940,7 +952,7 @@ def collect(
         )
     )
     google_paths = sorted(
-        _request_files(home / ".omp" / "agent" / "sessions"),
+        {path for root in google_session_roots(home) for path in _request_files(root)},
         key=_cache_identity,
     )
     active_cache.update(_cache_identity(path) for path in google_paths)
