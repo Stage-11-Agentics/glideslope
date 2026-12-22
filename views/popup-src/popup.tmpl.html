@@ -386,13 +386,14 @@
      windows cost five rows of the card's height instead of nine, and the plot
      keeps the difference. Anthropic's column is the wider one: its accounts are
      where the decisions are, and each carries a reset bank; Codex, Kimi and Grok
-     need their numbers, not the room (operator, 2026-11-09). 1.3 : 1 is as far as it
+     need their numbers, not the room (operator, 2026-11-09). 1.42 : 1 is as far as it
      leans at the host's 1000 px cap, with the providers column's gaps and $ cell
-     tightened: past it Codex's name and countdown clip. */
+     tightened: it buys the room to write machine names in full, never cut to three
+     letters (operator, 2026-12-22). Past it Codex's countdown meets its banked reset. */
   .plot-register {
     flex: 0 0 auto;
     display: grid;
-    grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1.42fr) minmax(0, 1fr);
     gap: 12px;
     align-items: stretch;
     padding: 8px 4px 2px;
@@ -663,6 +664,8 @@
   .register-column-anthropic .reg-account { width: 9.1ch; white-space: nowrap; }
   /* The providers column gives its slack to Anthropic: tighter gaps, a narrower $ cell. */
   .register-column-providers .reg-row { gap: 3px; }
+  /* Grok's plan-change mark runs into its blank resets cell rather than being clipped. */
+  .register-column-providers .reg-name { overflow: visible; }
   .register-column-providers .reg-spend { width: 44px; }
   .acct-mark { display: inline-block; margin-left: 5px; vertical-align: -1px; line-height: 0; }
   .acct-mark.mark-shield { color: var(--cleared); }
@@ -1267,7 +1270,7 @@ const loginMarksHTML = account => {
     const tip = phone ? `Your phone is on ${account.display}, as you set it ${since}`
       : `${name} is on ${account.display}${note ? `, ${note}` : ""}`;
     return `<span class="login-mark${phone ? " phone" : ""}${note && !phone ? " stale" : ""}" title="${escapeHTML(tip)}"`
-      + ` aria-label="${escapeHTML(tip)}">${phone ? PHONE_SVG : escapeHTML(name.slice(0, 3).toUpperCase())}</span>`;
+      + ` aria-label="${escapeHTML(tip)}">${phone ? PHONE_SVG : escapeHTML(name)}</span>`;
   }).join("") + `</span>`;
 };
 const loginMarks = account => loginsOf(account).map(name =>
