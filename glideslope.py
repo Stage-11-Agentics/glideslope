@@ -164,6 +164,7 @@ SATELLITE_HOST_PATTERN = __import__("re").compile(r"^(?:[A-Za-z0-9._-]+@)?[A-Za-
 # A token_env path goes into a remote shell line, so it is a plain path or it is refused.
 TOKEN_ENV_PATTERN = __import__("re").compile(r"^(?:~/|/)[A-Za-z0-9._/-]+$")
 SATELLITE_CACHE_SECONDS = 120  # politeness to the tailnet; the beacon itself is 5-minutely
+SATELLITE_LAST_WORD_SECONDS = 90 * 86400  # how long a silent machine's last login still counts
 SATELLITE_BEACON_MAX_AGE_SECONDS = 3600  # older than this, the gauge is a floor, not a read
 # Remote agent seats: a JSON file of coding agents running on cloud sandboxes, written
 # by whatever launches them. Declared as [seats] file; none by default. A satellite's
@@ -726,10 +727,13 @@ def reconcile_dormant(
             continue
         entry = roster_entry(account, roster)
         dormant = bool(entry and entry.get("dormant"))
-        if dormant and account.get("logins"):
+        # Only a login read now is evidence: a silent machine's last word, or the declared
+        # phone, never revives a lapsed account.
+        live = [name for name in account.get("logins") or [] if name not in (account.get("login_notes") or {})]
+        if dormant and live:
             dormant = False
             if warnings is not None:
-                holders = ", ".join(account["logins"])
+                holders = ", ".join(live)
                 warnings.append(
                     f"{account['display']} is marked dormant in the roster but {holders} "
                     "is logged into it")
@@ -784,7 +788,7 @@ def query_token_satellite(host: str, path: str, *, timeout: int = SATELLITE_SSH_
         raise PositionError(f"satellite host {host!r} is not a plain host name")
     if not TOKEN_ENV_PATTERN.match(path):
         raise PositionError(f"satellite {host}: token_env must be a plain absolute or ~/ path")
-    command = (f"t=$(sed -n 's/^CLAUDE_CODE_OAUTH_TOKEN=//p' {path} | head -n 1 | tr -d '\"\\n') && "
+    command = (f"t=$(sed -n 's/^CLAUDE_CODE_OAUTH_TOKEN=//p' {path} | tail -n 1 | tr -d \"[:space:]\\\"'\") && "
                "[ -n \"$t\" ] && printf %s \"$t\" | "
                "{ sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-10")
     try:
@@ -839,6 +843,8 @@ def resolve_token_logins(
             warnings.append(f"{satellite['name']} runs on token {fingerprint}, which no token file has "
                             "named; run claude-account whose <file> where that token is")
         else:
+            # Any of them may be the one spending, so each is held and none is named as the login.
+            satellite["login_emails"] = owners
             warnings.append(f"{satellite['name']} runs on token {fingerprint}, which bills an "
                             "organization no single account here owns")
 
@@ -910,7 +916,7 @@ def read_satellites(
                           if satellite.get("token_env") else query_satellite(host))
                 cache_provider_read(cache_key, beacon, observed_at)
             except PositionError as exc:
-                stale = cached_provider_read(cache_key, now)
+                stale = cached_provider_read(cache_key, now, max_age_seconds=SATELLITE_LAST_WORD_SECONDS)
                 if stale is None:
                     warnings.append(str(exc))
                     continue
@@ -1260,6 +1266,8 @@ def reconcile_shared_logins(
             continue
         names = [LOCAL_SATELLITE] if account.get("active") else []
         for satellite in satellites:
+            if satellite.get("stale"):
+                continue  # a shared login is a mark with no age, so only a current one is worn
             held = (satellite.get("holds") or {}).get(provider)
             if not held:
                 continue

@@ -2997,7 +2997,7 @@ function accountActionResult(result) {
   dialogMoveAll.disabled = false;
   dialogMobile.disabled = false;
   if (!result.ok) {
-    dialogConfirm.disabled = false;
+    dialogConfirm.disabled = !declares(dialogAccount, dialogMode === "switch" ? "Use" : "Log in");
     setDialogStatus("error", `FAILED — ${result.message || "action failed"}`);
     return;
   }
