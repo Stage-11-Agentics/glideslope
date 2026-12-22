@@ -72,6 +72,26 @@ class DetectTest(unittest.TestCase):
             self.assertNotIn("to_plan", events[0])
         self.assertEqual(pairs[0]["from_percent"], 70.0)
 
+    def test_a_small_clear_counts_when_the_new_plans_name_arrives_later(self):
+        """2026-12-21: a clear at the ceiling, then hours later an upgrade that cleared 13% and
+        whose name was only read after more use. The upgrade is the event; the clear stays plain."""
+        def at(minutes):
+            return CLEARED + dt.timedelta(minutes=minutes)
+        points = [(at(0), 100, "GrokPro"), (at(2), 0, "GrokPro"), (at(420), 13, "GrokPro"),
+                  (at(422), 0, "GrokPro"), (at(560), 1, "GrokPro"), (at(562), 1, "SuperGrok Heavy")]
+        clear, upgrade = glideslope.detect_early_resets(points)
+        self.assertNotIn("from_plan", clear)
+        self.assertEqual((upgrade["at"], upgrade["from_percent"]), (at(422), 13))
+        self.assertEqual((upgrade["from_plan"], upgrade["to_plan"]), ("SuperGrok", "SuperGrok Heavy"))
+        self.assertEqual(len(glideslope.detect_early_resets(points[:5])), 1)  # no new name, no event
+
+    def test_a_plan_change_that_cleared_nothing_is_no_reset(self):
+        climbing = [(CLEARED + dt.timedelta(minutes=m), used, plan) for m, used, plan in
+                    ((0, 40, "SuperGrok"), (2, 41, "SuperGrok"), (4, 41, "SuperGrok Heavy"))]
+        self.assertEqual(glideslope.detect_early_resets(climbing), [])
+        renamed = [(CLEARED, 70, "GrokPro"), (CLEARED + dt.timedelta(minutes=2), 71, "SuperGrok")]
+        self.assertEqual(glideslope.detect_early_resets(renamed), [])
+
     def test_rounding_and_partial_falls_are_not(self):
         t = [CLEARED - dt.timedelta(minutes=m) for m in (15, 10, 5, 0)]
         self.assertEqual(glideslope.detect_early_resets(
@@ -119,7 +139,7 @@ class MarkTest(unittest.TestCase):
         self.assertEqual(weekly["early_resets"][0]["to_plan"], "SuperGrok Plus")
         self.assertEqual(fable["early_resets"][0]["from_plan"], "SuperGrok")
         self.assertEqual(fable["early_resets"][0]["to_plan"], "SuperGrok Plus")
-        self.assertTrue(fable["early_resets"][0]["inherited"])
+        self.assertEqual(fable["early_resets"][0]["from_percent"], 3)  # a plan change makes even a small fall its own
 
     def test_a_config_plan_label_edit_is_not_a_plan_change(self):
         path = Path(tempfile.mkdtemp(prefix="glideslope-reset-plan-")) / "samples.db"

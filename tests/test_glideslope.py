@@ -347,7 +347,29 @@ class GrokTests(unittest.TestCase):
         self.assertEqual(account["plan"], "SuperGrok Lite")
         self.assertEqual(account["plan_raw"], "SuperGrokLite")
         self.assertNotIn(("Grok", "SuperGrok Lite"), glideslope.PLAN_PRICE_USD)
-        self.assertNotIn(("Grok", "SuperGrok Heavy"), glideslope.PLAN_PRICE_USD)
+
+    def test_the_tiers_the_user_record_really_sends_are_named_and_priced(self):
+        for raw, plan, price in (("GrokPro", "SuperGrok", 30.0), ("SuperGrokPro", "SuperGrok Heavy", 300.0)):
+            payload = grok_payload()
+            payload["subscriptionTier"] = raw
+            account, = glideslope.grok_accounts(glideslope.normalize_grok(payload, NOW))
+            self.assertEqual((account["plan"], account["plan_raw"]), (plan, raw))
+            self.assertEqual(glideslope.PLAN_PRICE_USD[("Grok", plan)], price)
+
+    def test_a_meter_that_falls_inside_its_period_asks_for_the_plan_again(self):
+        def billing(used):
+            payload = grok_payload()
+            payload["config"]["creditUsagePercent"] = used
+            return payload
+        glideslope._store_grok_tier("GrokPro", NOW - dt.timedelta(minutes=5))
+        with mock.patch.object(glideslope, "grok_access_token", return_value=("tok", "uid")), \
+                mock.patch.object(glideslope, "_grok_user_get",
+                                  return_value={"subscriptionTier": "SuperGrokPro"}) as user, \
+                mock.patch.object(glideslope, "cached_provider_read", return_value=(billing(13.0), NOW)):
+            for used, tier, calls in ((14.0, "GrokPro", 0), (0.0, "SuperGrokPro", 1)):
+                with mock.patch.object(glideslope, "_grok_billing_get", return_value=billing(used)):
+                    payload = glideslope.query_grok(force_live=True, auth_path=Path("/nonexistent/auth.json"), now=NOW)
+                self.assertEqual((payload["subscriptionTier"], user.call_count), (tier, calls))
 
     def test_unknown_tier_keeps_its_raw_string_and_stays_unpriced(self):
         payload = grok_payload()
@@ -427,7 +449,7 @@ class GrokTests(unittest.TestCase):
                 mock.patch.object(glideslope, "_grok_billing_get", side_effect=lambda *a, **k: grok_payload()), \
                 mock.patch.object(glideslope, "_grok_user_get",
                                   return_value={"subscriptionTier": "SuperGrokPlus"}) as user:
-            for minutes in (0, 3, 60, 300):
+            for minutes in (0, 3, 30, 59):
                 payload = glideslope.query_grok(
                     force_live=True, auth_path=Path("/nonexistent/auth.json"),
                     now=NOW + dt.timedelta(minutes=minutes))
@@ -1816,7 +1838,7 @@ class TotalPoolTests(unittest.TestCase):
         accounts = [
             self._account("Claude", "Alpha", "Max 20x", 60.0, .5),
             self._account("Claude", "Delta", "Max 20x", 10.0, .5, dormant=True),
-            self._account("Grok", "Grok", "SuperGrok Heavy", 10.0, .5),
+            self._account("Grok", "Grok", "SuperGrok Lite", 10.0, .5),
         ]
         self.assertIsNone(glideslope.total_pool(accounts, NOW))
 

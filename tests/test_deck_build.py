@@ -200,7 +200,7 @@ class BuiltViewTests(unittest.TestCase):
         for name in ("deck-src/deck.tmpl.html", "popup-src/popup.tmpl.html"):
             text = (root / name).read_text()
             self.assertIn("function resetPlanPhrase", text)
-            self.assertIn("RESET · ${plans}", text)
+            self.assertIn("PLAN · ${plans}", text)
 
 
 class DormantAndPoolFableTests(unittest.TestCase):

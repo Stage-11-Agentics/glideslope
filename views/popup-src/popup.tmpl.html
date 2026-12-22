@@ -362,6 +362,7 @@
   /* the register's echo of it */
   /* the glyph alone: the row's columns are fixed advances, and a word here would
      push every number behind it out of line (the time is in the title) */
+  .reset-chip.plan { color: var(--ink-2); font: 700 11px/1 var(--mono); }
   .reset-chip { display: inline-block; margin-left: 6px; line-height: 0; vertical-align: 1px; }
   .reset-chip i { display: inline-block; width: 8px; height: 8px;
     border: .5px solid color-mix(in oklab, var(--acc) 45%, transparent);
@@ -393,7 +394,7 @@
     display: grid;
     grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
     gap: 12px;
-    align-items: start;
+    align-items: stretch;
     padding: 8px 4px 2px;
   }
   .register-column {
@@ -647,7 +648,16 @@
   /* The name cell holds the worst case: a shield, a two-unit countdown, the ⓘ, and the
      phone, all but the last few pixels of two machines on one account too. Those run into
      the empty left of the resets cell, so nothing is clipped. */
-  .register-column-anthropic .reg-row { gap: 7px; padding: 0 8px 0 6px; }
+  .register-column-anthropic .reg-row, .reg-head { gap: 7px; padding: 0 8px 0 6px; }
+  /* The box runs the full height of the register, so its last line, the banked resets,
+     sits on the bottom edge whatever the lens lists (operator, 2026-12-21). */
+  .register-column-anthropic .register-family { flex: 1; display: flex; flex-direction: column; }
+  /* Column names, on the same cells as the rows below them so they cannot drift. */
+  .reg-head { display: flex; align-items: center; height: 17px; }
+  .reg-head span { color: var(--muted); }
+  .reg-head b { font: 700 8.5px/1 var(--mono); letter-spacing: .04em; text-transform: uppercase; white-space: nowrap; }
+  .reg-head .reg-state { font-size: 8.5px; }
+  .reg-head .login-marks { height: auto; vertical-align: baseline; }
   .register-column-anthropic .reg-name { overflow: visible; }
   .register-column-anthropic .reg-spend { width: 46px; }
   .register-column-anthropic .reg-account { width: 9.1ch; white-space: nowrap; }
@@ -730,10 +740,10 @@
   .reg-resets.unread { color: var(--muted-2); font-weight: 600; }
   .reg-resets.stale { opacity: .7; }
   .reg-row.spent .reg-resets:not(.none):not(.unread) { color: var(--reset-bank); }
-  /* Which accounts hold resets, on a line of its own under the family label: one
-     line, never wrapping, so the header never changes height. */
+  /* Which accounts hold resets, on the box's bottom line: one line, never wrapping,
+     so the box never changes height. */
   .family-resets {
-    display: block; height: 14px; margin: 0 4px 3px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+    display: block; height: 14px; margin: auto 4px 0; flex: 0 0 auto; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
     color: var(--reset-bank); font: 700 10.5px/14px var(--mono);
     letter-spacing: .03em; font-variant-numeric: tabular-nums;
   }
@@ -1867,9 +1877,12 @@ function resetChipHTML(window) {
   const last = resets[resets.length - 1];
   const when = windowTime(Date.parse(last.at), window);
   const plans = resetPlanPhrase(last);
-  return `<span class="reset-chip" title="Reset used ${escapeHTML(when)}` +
-    `${plans ? ` · ${escapeHTML(plans)}` : ""}` +
-    ` · was ${Math.round(last.from_percent)}%"><i></i></span>`;
+  /* a plan change clears the meter as a side effect: say the change, not a reset */
+  return plans
+    ? `<span class="reset-chip plan" title="Plan changed ${escapeHTML(when)} · ${escapeHTML(plans)}` +
+      ` · the meter started over from ${Math.round(last.from_percent)}%">⇄</span>`
+    : `<span class="reset-chip" title="Reset used ${escapeHTML(when)}` +
+      ` · was ${Math.round(last.from_percent)}%"><i></i></span>`;
 }
 function resetPlanPhrase(event) {
   const from = event && event.from_plan, to = event && event.to_plan;
@@ -2168,7 +2181,7 @@ function renderPlot() {
     const plans = resetPlanPhrase(last);
     const label = mk("text", { x: x(e) + 14, y: Math.max(M.t + 10, top + 7),
       "text-anchor": "start", class: "reset-label" },
-      plans ? `RESET · ${plans} · ${windowTime(rebased, window)}`
+      plans ? `PLAN · ${plans} · ${windowTime(rebased, window)}`
             : `RESET · ${windowTime(rebased, window)}`, reticle);
     if (x(e) + 14 + label.getComputedTextLength() > M.l + W - 4) {
       label.setAttribute("x", (x(e) - 8).toFixed(1));
@@ -2441,6 +2454,17 @@ function fillRegister(register, entries) {
     return `${account.display}: ${r.count} banked reset${r.count === 1 ? "" : "s"}${r.stale ? " (stale: one may have been spent since)" : ""}\n`
       + r.credits.map(c => `${c.left}R · ${c.title} · clears ${c.clears.join(", ") || "—"} · until ${localDay(c.expires_at)}${c.usable ? "" : " · not usable yet"}`).join("\n");
   };
+  const head = (label, tip) => `<b title="${escapeHTML(tip)}">${label}</b>`;
+  const REGISTER_HEAD = `<div class="reg-head">
+    <span class="reg-state"></span><span class="reg-key" style="height:auto"></span>
+    <span class="reg-name"><span class="reg-account">${head("Account", "NOW: in use here. NEXT: the suggested move. OUT: a weekly budget is spent.")}</span>
+      <span class="reg-window">${head("Limit", "7D: weekly, all models. 5H: the rolling session. F: weekly Fable.")}</span>
+      <span class="reg-clock">${head("Resets in", "Time until this limit starts over")}</span><span class="setup-mark none"></span><span
+        class="login-marks">${head("Also on", "The phone and other machines signed in to this account")}</span></span>
+    <span class="reg-resets">${head("Bank", "Banked resets this account can spend on demand")}</span>
+    <span class="reg-spend">${head("API $", "What this window's use would cost at API list prices; not money spent")}</span>
+    <span class="reg-dev">${head("Pace", "Points ahead of (+) or behind (−) an even burn to the reset")}</span>
+    <span class="reg-used">${head("Used", "How much of this limit is used")}</span></div>`;
   const marksShown = new Set();
   const firstMarks = account => {
     if (account.provider !== "Claude" || marksShown.has(account.display)) return "";
@@ -2481,7 +2505,8 @@ function fillRegister(register, entries) {
           ? `Reset bank unread: ${unreadBanks.map(a => a.display).join(", ")}` : "Every Anthropic reset bank read")}"><small>BANKED</small>${
           holding.length ? holding.map(a => `${escapeHTML(a.display)} ${a.resets.count}R`).join(" · ") : "none"}${
           unreadBanks.length ? ` <span class="unread">· ${unreadBanks.length} unread</span>` : ""}</div>` : "";
-    box.innerHTML = `<div class="family-label"><span>${escapeHTML(family)}${hint}</span>${famTotal}</div>${bankedHTML}`;
+    box.innerHTML = `<div class="family-label"><span>${escapeHTML(family)}${hint}</span>${famTotal}</div>${
+      family === "Anthropic" ? REGISTER_HEAD : ""}`;
     const rows = document.createElement("div");
     rows.className = "family-rows";
     for (const entry of familyEntries) {
@@ -2573,6 +2598,7 @@ function fillRegister(register, entries) {
       rows.appendChild(spacer);
     }
     box.appendChild(rows);
+    if (bankedHTML) box.insertAdjacentHTML("beforeend", bankedHTML);
     (family === "Anthropic" ? anthropicColumn : providerColumn).appendChild(box);
   }
   /* The two pools, named in words with their numbers. The frame carries only
