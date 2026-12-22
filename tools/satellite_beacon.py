@@ -325,6 +325,16 @@ def record_token_sessions(sightings: list[dict], now: str, path: Path | None = N
     return counts, sorted(fp for fp in counts if fp not in tokens)
 
 
+def named_tokens(path: Path | None = None) -> dict[str, str]:
+    """Token fingerprint -> the organization it bills, as claude-account learned it. Hashes only."""
+    try:
+        known = json.loads((path or METER_ORGS).read_text())
+    except (OSError, ValueError):
+        return {}
+    return {str(fp): org for fp, org in known.items() if isinstance(org, str)} \
+        if isinstance(known, dict) else {}
+
+
 def held_logins() -> dict[str, str]:
     """Single-account providers this satellite is signed into — email only.
 
@@ -511,6 +521,11 @@ def main() -> int:
         notes = notes + [f"session token evidence not recorded: {type(exc).__name__}"]
     if token_counts:
         payload["env_tokens"] = token_counts
+    # Which organization each named token bills, so a reader can place a machine that runs on a
+    # token and has no login (`token_env`). Hashes and organization ids, never a token.
+    named = named_tokens()
+    if named:
+        payload["token_orgs"] = named
     notes = notes + [f"{token_counts[fp]} running session(s) use token {fp}, which no token file has "
                      "named; run claude-account whose <file>" for fp in unnamed]
     if error:

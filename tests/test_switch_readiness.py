@@ -75,14 +75,43 @@ class SwitchReadinessTests(unittest.TestCase):
         account = {"provider": "Claude", "display": "A", "login": "a@example.com#org-a"}
         down = glideslope.mark_meter_tokens([account], None, [], {"studio"})
         self.assertEqual((account["meter_token"], account["meter_silent"], down),
-                         ("unknown", ["studio"], {"studio"}))
+                         ("unknown", ["studio"], {"studio": None}))
         plain = {"name": "studio", "snapshot": {"a": {"email": "a@example.com", "org_uuid": "org-a"}}}
-        self.assertEqual(glideslope.mark_meter_tokens([account], None, [plain], {"studio"}), set())
+        self.assertEqual(glideslope.mark_meter_tokens([account], None, [plain], {"studio"}), {})
         self.assertIsNone(account["meter_token"])
         glideslope.mark_meter_tokens([account], None, [], {"laptop"}, local_read=False)
         self.assertEqual(account["meter_token"], "unknown")  # this machine keeps them, its read failed
         [ready] = glideslope.mark_switch_readiness([dict(claude("A", ["laptop"]), meter_token="unknown")], None)
         self.assertTrue(ready["switch"]["complete"])
+
+    def test_a_silent_keeper_answers_with_its_last_word(self):
+        """Every row used to read "Meter token unknown" whenever the keeper was unreachable."""
+        here = {"provider": "Claude", "display": "A", "login": "a@example.com#org-a"}
+        other = {"provider": "Claude", "display": "B", "login": "b@example.com#org-b"}
+        keeper = {"name": "studio", "snapshot": {
+            "a": {"email": "a@example.com", "org_uuid": "org-a", "meter_token": True}}}
+        memory = glideslope.mark_meter_tokens([here, other], None, [keeper])
+        self.assertEqual(memory, {"studio": ["a@example.com#org-a"]})
+        for silence in ([], [{"name": "studio", "snapshot": {}}], [{**keeper, "stale": True}]):
+            self.assertEqual(glideslope.mark_meter_tokens([here, other], None, silence, memory), memory)
+            self.assertEqual([(a["meter_token"], a["meter_on"], a["meter_silent"]) for a in (here, other)],
+                             [(True, ["studio"], ["studio"]), (False, [], ["studio"])])
+
+    def test_keeper_memory_survives_a_round_trip_and_reads_the_old_list(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "k.json"
+            path.write_text('["studio"]')
+            self.assertEqual(glideslope.load_meter_keepers(path), {"studio": None})
+            glideslope.save_meter_keepers({"studio": ["a@example.com#org-a"]}, path)
+            self.assertEqual(glideslope.load_meter_keepers(path), {"studio": ["a@example.com#org-a"]})
+
+    def test_the_phone_button_never_counts_as_missing_setup(self):
+        labels = {"Use Echo", "Log in Echo", "Move all Echo"}
+        [account] = glideslope.mark_switch_readiness([claude("Echo", ["laptop"])], labels)
+        self.assertTrue(account["switch"]["complete"])
+        self.assertFalse(account["mobile_action"])
+        [account] = glideslope.mark_switch_readiness([claude("Echo", ["laptop"])], labels | {"Mobile Echo"})
+        self.assertTrue(account["mobile_action"])
 
     def test_one_email_two_plans_join_by_organization(self):
         bravo = {"provider": "Claude", "display": "Bravo", "login": "shared@example.com#org-b"}

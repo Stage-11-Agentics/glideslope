@@ -155,12 +155,16 @@ SATELLITE_BEACON_PATH = Path.home() / ".glideslope" / "satellite.json"
 SATELLITE_BEACON_REMOTE = "~/.glideslope/satellite.json"  # same path, the satellite's own home
 # Declared in the config as [[satellites]] name/host pairs; none by default.
 REMOTE_SATELLITES = tuple(
-    {"name": str(item.get("name") or item.get("host")), "host": str(item.get("host"))}
+    {"name": str(item.get("name") or item.get("host")), "host": str(item.get("host")),
+     **({"token_env": str(item["token_env"])} if item.get("token_env") else {})}
     for item in (CONFIG.get("satellites") or []) if isinstance(item, dict) and item.get("host"))
 SATELLITE_SSH_TIMEOUT = 8
 # An ssh host from the config is a name (or user@name), never an option string.
 SATELLITE_HOST_PATTERN = __import__("re").compile(r"^(?:[A-Za-z0-9._-]+@)?[A-Za-z0-9][A-Za-z0-9._-]*$")
+# A token_env path goes into a remote shell line, so it is a plain path or it is refused.
+TOKEN_ENV_PATTERN = __import__("re").compile(r"^(?:~/|/)[A-Za-z0-9._/-]+$")
 SATELLITE_CACHE_SECONDS = 120  # politeness to the tailnet; the beacon itself is 5-minutely
+SATELLITE_LAST_WORD_SECONDS = 90 * 86400  # how long a silent machine's last login still counts
 SATELLITE_BEACON_MAX_AGE_SECONDS = 3600  # older than this, the gauge is a floor, not a read
 # Remote agent seats: a JSON file of coding agents running on cloud sandboxes, written
 # by whatever launches them. Declared as [seats] file; none by default. A satellite's
@@ -168,6 +172,12 @@ SATELLITE_BEACON_MAX_AGE_SECONDS = 3600  # older than this, the gauge is a floor
 _SEATS_SETTING = _config_table("seats").get("file")
 SEATS_FILE: Path | None = _config_path(_SEATS_SETTING, Path()) if _SEATS_SETTING else None
 SWITCH_LOG = Path.home() / ".claude" / "accounts" / ".switch-log.jsonl"
+# Token fingerprint -> the organization it bills, learned by `claude-account whose`.
+METER_ORGS = Path.home() / ".claude" / "accounts" / ".meter-orgs.json"
+# The account the operator says their phone is signed in to. No machine can read it,
+# so it is declared (`glideslope --mobile <account>`), dated, and shown as declared.
+MOBILE_PATH = STORE_DIR / "mobile.json"
+MOBILE_NAME = "Mobile"
 # claude-account's own roster: identity only, plus (since 2026-09-11) a dormancy
 # flag it now carries when a subscription lapses. No credential ever lives here.
 CLAUDE_ROSTER = Path.home() / ".claude" / "accounts" / "roster.json"
@@ -717,10 +727,13 @@ def reconcile_dormant(
             continue
         entry = roster_entry(account, roster)
         dormant = bool(entry and entry.get("dormant"))
-        if dormant and account.get("logins"):
+        # Only a login read now is evidence: a silent machine's last word, or the declared
+        # phone, never revives a lapsed account.
+        live = [name for name in account.get("logins") or [] if name not in (account.get("login_notes") or {})]
+        if dormant and live:
             dormant = False
             if warnings is not None:
-                holders = ", ".join(account["logins"])
+                holders = ", ".join(live)
                 warnings.append(
                     f"{account['display']} is marked dormant in the roster but {holders} "
                     "is logged into it")
@@ -762,14 +775,132 @@ def query_satellite(host: str, *, timeout: int = SATELLITE_SSH_TIMEOUT) -> dict[
     return beacon
 
 
+def query_token_satellite(host: str, path: str, *, timeout: int = SATELLITE_SSH_TIMEOUT) -> dict[str, Any]:
+    """Which setup-token a machine with no login of its own starts Claude Code on.
+
+    Some machines never sign in: whatever launches their agents leaves one
+    CLAUDE_CODE_OAUTH_TOKEN line in an env file. The remote shell hashes that value and
+    only the ten-character fingerprint crosses the network; `resolve_token_logins` turns
+    it into an account. Nothing is installed on the machine, and the token is never in an
+    argv, a log or this process.
+    """
+    if not SATELLITE_HOST_PATTERN.match(host):
+        raise PositionError(f"satellite host {host!r} is not a plain host name")
+    if not TOKEN_ENV_PATTERN.match(path):
+        raise PositionError(f"satellite {host}: token_env must be a plain absolute or ~/ path")
+    command = (f"t=$(sed -n 's/^CLAUDE_CODE_OAUTH_TOKEN=//p' {path} | tail -n 1 | tr -d \"[:space:]\\\"'\") && "
+               "[ -n \"$t\" ] && printf %s \"$t\" | "
+               "{ sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-10")
+    try:
+        result = subprocess.run(
+            ["ssh", "-o", "BatchMode=yes", "-o", f"ConnectTimeout={timeout}",
+             "-o", "StrictHostKeyChecking=accept-new", "--", host, command],
+            capture_output=True, text=True, timeout=timeout + 6, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise PositionError(f"satellite {host} unreachable: {type(exc).__name__}") from exc
+    fingerprint = result.stdout.strip()
+    if result.returncode or not __import__("re").fullmatch(r"[0-9a-f]{10}", fingerprint):
+        detail = result.stderr.strip().splitlines()[-1] if result.stderr.strip() else "no Claude token there"
+        raise PositionError(f"satellite {host}: {detail}")
+    return {"observed_at": iso_utc(utc_now()), "token_fp": fingerprint}
+
+
+def token_orgs(satellites: list[dict[str, Any]], path: Path | None = None) -> dict[str, str]:
+    """Every token fingerprint the fleet has named, and the organization each bills."""
+    known: dict[str, str] = {}
+    for satellite in satellites:
+        known.update(satellite.get("token_orgs") or {})
+    try:
+        local = json.loads((path or METER_ORGS).read_text())
+    except (OSError, ValueError):
+        local = {}
+    if isinstance(local, dict):
+        known.update({str(fp): org for fp, org in local.items() if isinstance(org, str)})
+    return known
+
+
+def resolve_token_logins(
+    accounts: list[dict[str, Any]], satellites: list[dict[str, Any]], warnings: list[str],
+    known: dict[str, str] | None = None,
+) -> None:
+    """Give each token-only satellite the login its token bills, or say why it has none."""
+    if not any(account.get("provider") == "Claude" for account in accounts):
+        return  # the gauge was skipped or failed: nothing to join to, and that is already said
+    for satellite in satellites:
+        fingerprint = satellite.get("token_fp")
+        if not fingerprint:
+            continue
+        known = token_orgs(satellites) if known is None else known
+        org = known.get(fingerprint)
+        owners = [account["login"] for account in accounts
+                  if org and account.get("provider") == "Claude" and account.get("login")
+                  and split_login(account["login"])[1] == org.lower()]
+        if len(owners) == 1:
+            satellite["login_email"] = owners[0]
+            satellite["login_emails"] = owners
+        elif not org:
+            warnings.append(f"{satellite['name']} runs on token {fingerprint}, which no token file has "
+                            "named; run claude-account whose <file> where that token is")
+        else:
+            # Any of them may be the one spending, so each is held and none is named as the login.
+            satellite["login_emails"] = owners
+            warnings.append(f"{satellite['name']} runs on token {fingerprint}, which bills an "
+                            "organization no single account here owns")
+
+
+def read_mobile(now: dt.datetime, path: Path | None = None) -> dict[str, Any] | None:
+    """The operator's declared phone login, in a satellite's shape, or None."""
+    try:
+        value = json.loads((path or MOBILE_PATH).read_text())
+    except (OSError, ValueError):
+        return None
+    login = value.get("login") if isinstance(value, dict) else None
+    at = parse_timestamp(value.get("declared_at")) if isinstance(value, dict) else None
+    if not isinstance(login, str) or not login or at is None:
+        return None
+    return {"name": MOBILE_NAME, "host": None, "declared": True, "seats": None,
+            "login_email": login, "login_emails": [login], "snapshot": {}, "holds": {},
+            "observed_at": at, "age_seconds": max(0.0, (now - at).total_seconds())}
+
+
+def declare_mobile(name: str, now: dt.datetime, roster: dict[str, Any], path: Path | None = None) -> str:
+    """Record which account the phone is signed in to; `none` forgets it. Returns what to print."""
+    path = path or MOBILE_PATH
+    wanted = name.strip().lower()
+    if wanted == "none":
+        path.unlink(missing_ok=True)
+        return "mobile: no account declared"
+    found = {}
+    for alias, entry in roster.items():
+        login = login_id(entry.get("email"), entry.get("org_uuid")) if isinstance(entry, dict) else None
+        if login and wanted in (alias.lower(), call_sign(alias, entry.get("email")).lower(), login,
+                                split_login(login)[0]):
+            found[login] = call_sign(alias, entry.get("email"))
+    if len(found) != 1:
+        names = ", ".join(call_sign(alias, entry.get("email")) for alias, entry in roster.items()
+                          if isinstance(entry, dict))
+        raise PositionError(f"{'no account' if not found else 'more than one account'} matches {name!r}; "
+                            f"name one of: {names or 'none in the roster'}")
+    [(login, display)] = found.items()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{os.getpid()}")
+    temporary.write_text(json.dumps({"login": login, "declared_at": iso_utc(now)}) + "\n")
+    os.chmod(temporary, 0o600)
+    os.replace(temporary, path)
+    return f"mobile: {display}"
+
+
 def read_satellites(
     now: dt.datetime, warnings: list[str], *, satellites: Any = REMOTE_SATELLITES,
 ) -> list[dict[str, Any]]:
     """Every remote satellite's login and gauge, cached and fail-soft.
 
     A satellite that cannot be reached is never allowed to break the position —
-    it drops to whatever beacon was last cached, and past that, out of the read
-    entirely with a warning. Losing a satellite must cost that satellite's row, nothing more.
+    it drops to whatever beacon was last cached, with a warning, and only a satellite
+    never read at all is left out. A last beacon past SATELLITE_BEACON_MAX_AGE_SECONDS is
+    `stale`: its login still counts, because forgetting who was signed in there would let
+    that account's next window be presumed unspent, but its numbers never do.
     """
     found: list[dict[str, Any]] = []
     for satellite in satellites:
@@ -781,11 +912,11 @@ def read_satellites(
         else:
             try:
                 observed_at = utc_now()
-                beacon = query_satellite(host)
+                beacon = (query_token_satellite(host, satellite["token_env"])
+                          if satellite.get("token_env") else query_satellite(host))
                 cache_provider_read(cache_key, beacon, observed_at)
             except PositionError as exc:
-                stale = cached_provider_read(cache_key, now,
-                                             max_age_seconds=SATELLITE_BEACON_MAX_AGE_SECONDS)
+                stale = cached_provider_read(cache_key, now, max_age_seconds=SATELLITE_LAST_WORD_SECONDS)
                 if stale is None:
                     warnings.append(str(exc))
                     continue
@@ -796,12 +927,19 @@ def read_satellites(
         # -old reading by our own clock would understate its freshness; using our
         # clock when the beacon has stopped would overstate it, which is worse.
         taken_at = parse_timestamp(beacon.get("observed_at")) or observed_at
+        age_seconds = max(0.0, (now - taken_at).total_seconds())
         for note in beacon.get("warnings") or []:
             if isinstance(note, str) and note:
                 warnings.append(f"{name}: {note}")
+        orgs = beacon.get("token_orgs")
         found.append({
             "name": name,
             "host": host,
+            "stale": age_seconds > SATELLITE_BEACON_MAX_AGE_SECONDS,
+            # A token-only machine names a fingerprint, not a login (resolve_token_logins).
+            "token_fp": beacon.get("token_fp") if isinstance(beacon.get("token_fp"), str) else None,
+            "token_orgs": {str(fp): org for fp, org in orgs.items() if isinstance(org, str)}
+            if isinstance(orgs, dict) else {},
             # The satellite's remote seats, as its own file said them; judged by the
             # file's generated_at, never by this beacon's age (see gather_remote_seats).
             "seats": beacon.get("seats") if isinstance(beacon.get("seats"), dict) else None,
@@ -813,7 +951,7 @@ def read_satellites(
             "snapshot": beacon.get("snapshot") if isinstance(beacon.get("snapshot"), dict) else {},
             "holds": beacon.get("holds") if isinstance(beacon.get("holds"), dict) else {},
             "observed_at": taken_at,
-            "age_seconds": max(0.0, (now - taken_at).total_seconds()),
+            "age_seconds": age_seconds,
         })
     return found
 
@@ -939,6 +1077,7 @@ def reconcile_satellite_logins(
         mine = account.get("login") or account.get("email")
         logins: list[str] = []
         held: list[str] = []
+        notes: dict[str, str] = {}
         if names(mine, live_login):
             logins.append(LOCAL_SATELLITE)
         if any(names(mine, login) for login in local) or names(mine, live_login):
@@ -948,10 +1087,16 @@ def reconcile_satellite_logins(
             homes = satellite.get("login_emails") or ([selected] if selected else [])
             if names(mine, selected):
                 logins.append(satellite["name"])
+                if satellite.get("declared"):
+                    notes[satellite["name"]] = "declared"
+                elif satellite.get("stale"):
+                    age = dt.timedelta(seconds=satellite["age_seconds"])
+                    notes[satellite["name"]] = f"last seen {format_countdown(age)} ago"
             if any(names(mine, login) for login in homes):
                 held.append(satellite["name"])
         account["logins"] = logins
         account["held_on"] = held
+        account["login_notes"] = notes  # what qualifies a name in `logins`, never a plain fact
     return accounts
 
 
@@ -990,56 +1135,69 @@ METER_KEEPERS_PATH = STORE_DIR / "meter-keepers.json"  # satellites seen keeping
 
 def mark_meter_tokens(
     accounts: list[dict[str, Any]], local_meters: list[str] | None,
-    satellites: list[dict[str, Any]], remembered: set[str] | frozenset[str] = frozenset(),
+    satellites: list[dict[str, Any]],
+    remembered: dict[str, list[str] | None] | set[str] | frozenset[str] = frozenset(),
     *, local_read: bool = True,
-) -> set[str]:
+) -> dict[str, list[str] | None]:
     """Record, per Claude account, the satellites whose meter tokens keep it readable.
 
-    `meter_on` names them. `meter_token` is True when one does; "unknown" when a satellite
-    REMEMBERED as a keeper said nothing this read (unreachable, or its gauge failed and it
-    published no rows), so the absence of a token cannot be told from the absence of a read;
-    False when some satellite keeps meter tokens and none reads this account (its meters go
+    `meter_on` names them. `meter_token` is True when one does. A satellite REMEMBERED as a
+    keeper that said nothing this read (unreachable, its last beacon stale, or its gauge
+    failed and it published no rows) answers with the accounts it last said it reads, and
+    `meter_silent` names it so a surface can say the answer is its last word. "unknown" is
+    left for a silent keeper nobody has heard name its accounts. False when some satellite keeps meter tokens and none reads this account (its meters go
     stale whenever no machine is logged in to it); and None when no satellite keeps any,
-    which is a setup choice, not a gap. `meter_silent` names the silent keepers.
+    which is a setup choice, not a gap.
 
-    Returns the keepers to remember: those that spoke as keepers, plus remembered ones that
-    were silent. A satellite that published rows without the field has stopped keeping.
+    Returns the keepers to remember and the logins each reads: those that spoke as keepers,
+    plus remembered ones that were silent. A satellite that published rows without the field has stopped keeping.
     """
     keepers = ([(LOCAL_SATELLITE, local_meters)] if local_meters is not None else []) + [
-        (satellite["name"], logins) for satellite in satellites
+        (satellite["name"], logins) for satellite in satellites if not satellite.get("stale")
         for logins in [meter_token_logins(satellite.get("snapshot"))] if logins is not None]
     spoke = {name for name, _ in keepers} | ({LOCAL_SATELLITE} if local_read else set()) | {
-        satellite["name"] for satellite in satellites if satellite.get("snapshot")}
-    silent = sorted(set(remembered) - spoke)
+        satellite["name"] for satellite in satellites
+        if satellite.get("snapshot") and not satellite.get("stale")}
+    memory = dict(remembered) if isinstance(remembered, dict) else dict.fromkeys(remembered)
+    silent = sorted(set(memory) - spoke)
+    unheard = [name for name in silent if memory[name] is None]
+    last_words = [(name, memory[name]) for name in silent if memory[name] is not None]
     for account in accounts:
         if account.get("provider") != "Claude":
             continue
         mine = account.get("login") or account.get("email")
-        on = [name for name, logins in keepers if any(same_login(mine, login) for login in logins)]
+        on = [name for name, logins in keepers + last_words
+              if any(same_login(mine, login) for login in logins)]
         account["meter_on"] = on
         account["meter_silent"] = silent
-        account["meter_token"] = (True if on else "unknown" if silent
-                                  else False if keepers else None)
-    return {name for name, _ in keepers} | set(silent)
+        account["meter_token"] = (True if on else "unknown" if unheard
+                                  else False if keepers or last_words else None)
+    return {**{name: memory[name] for name in silent}, **dict(keepers)}
 
 
-def load_meter_keepers(path: Path | None = None) -> set[str]:
+def load_meter_keepers(path: Path | None = None) -> dict[str, list[str] | None]:
+    """Remembered keepers and the logins each last said it reads (None: a pre-2026-12 list of names)."""
     try:
         value = json.loads((path or METER_KEEPERS_PATH).read_text())
-        return {str(name) for name in value} if isinstance(value, list) else set()
     except (OSError, ValueError):
-        return set()
+        return {}
+    if isinstance(value, list):
+        return {str(name): None for name in value}
+    if not isinstance(value, dict):
+        return {}
+    return {str(name): [str(login) for login in logins] if isinstance(logins, list) else None
+            for name, logins in value.items()}
 
 
-def save_meter_keepers(keepers: set[str], path: Path | None = None) -> None:
+def save_meter_keepers(keepers: dict[str, list[str] | None], path: Path | None = None) -> None:
     path = path or METER_KEEPERS_PATH
     if keepers == load_meter_keepers(path):
         return
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(sorted(keepers)))
+        path.write_text(json.dumps(keepers, sort_keys=True))
     except OSError:
-        pass  # forgetting a keeper costs only the "unknown" state on its next silence
+        pass  # forgetting a keeper costs only its last word on its next silence
 
 
 def mark_switch_readiness(
@@ -1074,6 +1232,8 @@ def mark_switch_readiness(
         setup = list(problems)
         if meter is False:
             setup.append("no meter token: its numbers update only while a machine is logged in to it")
+        # Declaring the phone's account is a convenience, never part of being set up.
+        account["mobile_action"] = manifest_labels is None or f"{MOBILE_NAME} {name}" in manifest_labels
         account["switch"] = {"ready": not problems, "here": held, "declared": declared,
                              "problems": problems, "meter": meter,
                              "complete": not setup, "setup": setup}
@@ -1106,6 +1266,8 @@ def reconcile_shared_logins(
             continue
         names = [LOCAL_SATELLITE] if account.get("active") else []
         for satellite in satellites:
+            if satellite.get("stale"):
+                continue  # a shared login is a mark with no age, so only a current one is worn
             held = (satellite.get("holds") or {}).get(provider)
             if not held:
                 continue
@@ -3844,9 +4006,13 @@ def render_login_banner(accounts: list[dict[str, Any]], *, color: bool = False) 
     lead = selected if selected in local_displays else next(iter(local_displays), None)
     logins.sort(key=lambda pair: (pair[0] != LOCAL_SATELLITE, pair[1] != lead, pair[0]))
     parts = []
+    notes = {(name, str(account.get("display"))): note for account in accounts
+             for name, note in (account.get("login_notes") or {}).items()}
     for satellite, display in logins:
         local = satellite == LOCAL_SATELLITE and display == lead
         body = f"Logged in · {satellite}: Claude · {display}" if local else f"{satellite}: Claude · {display}"
+        if (satellite, display) in notes:
+            body += f" ({notes[satellite, display]})"
         if color:
             mark = paint("●", "green", "bold", on=True) if local else paint("◦", "dim", on=True)
             parts.append(f"{mark} {paint(body, 'bold', on=True) if local else paint(body, 'dim', on=True)}")
@@ -4806,6 +4972,9 @@ def gather(args: argparse.Namespace) -> tuple[dt.datetime, list[dict[str, Any]],
     # Other satellites first: each publishes the one account it can read live, so
     # the fleet sees more of the position than this machine alone ever could.
     satellites = [] if args.skip_satellites else read_satellites(now, warnings)
+    mobile = None if args.skip_satellites else read_mobile(now)
+    if mobile:
+        satellites.append(mobile)
     local_meters: list[str] | None = None
     local_read = False
 
@@ -4838,11 +5007,13 @@ def gather(args: argparse.Namespace) -> tuple[dt.datetime, list[dict[str, Any]],
     # Correct who's-active from the live login — instant after a switch, no API.
     # Also journal built-in /login switches, which bypass claude-account's hook.
     reconcile_login(accounts, live_login)
+    resolve_token_logins(accounts, satellites, warnings)
     reconcile_satellite_logins(accounts, local_logins, satellites, live_login)
     # Only a machine still configured can be a silent keeper: a retired one is forgotten.
     configured = {LOCAL_SATELLITE} | {str(s.get("name")) for s in REMOTE_SATELLITES}
     keepers = mark_meter_tokens(accounts, local_meters, satellites,
-                                set() if args.skip_satellites else load_meter_keepers() & configured,
+                                set() if args.skip_satellites else {name: logins for name, logins in load_meter_keepers().items()
+                                 if name in configured},
                                 local_read=local_read)
     if not args.skip_satellites:
         save_meter_keepers(keepers)
@@ -4999,7 +5170,8 @@ def snapshot_payload(accounts: list[dict[str, Any]], openrouter: dict[str, Any] 
     payload["satellites"] = json_convert(
         [{"name": LOCAL_SATELLITE, "local": True, "age_seconds": 0.0}]
         + [{"name": s["name"], "local": False, "age_seconds": round(s["age_seconds"], 1),
-            "observed_at": s["observed_at"]} for s in satellites])
+            "observed_at": s["observed_at"], "stale": bool(s.get("stale")),
+            "declared": bool(s.get("declared"))} for s in satellites])
     return payload
 
 
@@ -5152,8 +5324,17 @@ def main(argv: list[str] | None = None) -> int:
                         help="print the resolved configuration as JSON, and exit")
     parser.add_argument("--pick", action="store_true",
                         help="name the Claude account new sessions here should use (claude-account use auto)")
+    parser.add_argument("--mobile", metavar="ACCOUNT",
+                        help="record which Claude account your phone is signed in to (none forgets it), and exit")
     args = parser.parse_args(argv)
 
+    if args.mobile:
+        try:
+            print(declare_mobile(args.mobile, utc_now(), read_roster(args.claude_roster)))
+        except (PositionError, OSError) as exc:
+            print(f"glideslope: {exc}", file=sys.stderr)
+            return 2
+        return 0
     if args.print_store:
         print(STORE_DIR)
         return 0

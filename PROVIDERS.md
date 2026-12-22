@@ -310,7 +310,24 @@ into it"*; an account held elsewhere reads **unread**, never a presumed zero. Ad
 satellite is therefore an honesty fix before it is a feature.
 
 Failure is soft and local: an unreachable satellite costs its own row and a warning, never the
-position. A beacon older than an hour stops being a reading at all.
+position. A beacon older than an hour stops being a reading at all, but its **login** still counts,
+marked `last seen 5h ago`: forgetting who was signed in there would let that account's next window
+be presumed unspent. The same goes for the meter-token keeper: while it is silent, the setup card
+repeats which accounts it last said it reads, and says it is not answering.
+
+**A machine that runs on a token (added 2026-12-21).** Some machines never sign in: a launcher
+starts their agents on a setup-token kept in an env file. `token_env = "<path>"` on the
+`[[satellites]]` entry reads that instead of a beacon, with nothing installed there. The remote
+shell hashes the token and prints a 10-character fingerprint; `.meter-orgs.json` here, or the
+`token_orgs` map another satellite's beacon carries, names the organization it bills. It says what
+the machine's **next** session bills; a running one keeps the token it started on. A fingerprint
+nothing has named is a warning, never a guess.
+
+**The phone (added 2026-12-21).** Nothing can read which account the Claude app is signed in to, so
+it is declared: `glideslope --mobile <account>` (`none` forgets it), or "On my phone" in the popup's
+account dialog where the host's manifest declares a `Mobile <Account>` action running
+`tools/set-mobile <account>`. It is stored with its date in `<store>/mobile.json` and always shown
+as declared. A declared account is never presumed unspent.
 
 ---
 

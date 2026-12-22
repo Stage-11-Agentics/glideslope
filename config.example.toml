@@ -38,6 +38,14 @@ name = "laptop"
 name = "studio"
 host = "studio"
 
+# A machine that never signs in, where agents start on a setup-token from an env file:
+# name the file (one CLAUDE_CODE_OAUTH_TOKEN= line) instead of installing a beacon. It is
+# hashed over there, and only a 10-character fingerprint is read. An absolute or ~/ path.
+# [[satellites]]
+# name = "box"
+# host = "box"
+# token_env = "/run/user/1000/agents/claude.env"
+
 [claude]
 # Roster alias -> display name. Unlisted accounts get the next NATO letter
 # (Alpha, Bravo, Charlie...) in roster order.

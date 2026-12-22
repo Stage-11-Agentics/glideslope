@@ -467,8 +467,8 @@
      here (filled ink); NEXT, the suggested move (glideslope.mark_next_up; a gold
      outline); OUT, a weekly spent to its ceiling (a gray outline, and the row grays
      with it); FRESH, a 7 day budget under 10% used (mint, a faint outline: available,
-     not urged); or, in quiet gray, the machine that flies the account elsewhere. Words,
-     never an edge strip. NOW also lifts the row's text to full ink. */
+     not urged). Words, never an edge strip. The machines flying an account elsewhere are
+     the marks after its ⓘ. NOW also lifts the row's text to full ink. */
   .reg-state {
     width: 6ch; flex: 0 0 auto; text-align: center; border-radius: 3px; color: transparent;
     font: 800 8.5px/15px var(--mono); letter-spacing: .06em; white-space: nowrap; overflow: hidden;
@@ -479,7 +479,6 @@
   .reg-state[data-state="fresh"] {
     color: var(--fresh); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fresh) 32%, transparent);
   }
-  .reg-state[data-state="there"] { color: var(--muted); }
   .reg-row.logged-in .reg-name,
   .reg-row.logged-in .reg-used { color: var(--ink); }
   .reg-row.spent .reg-name, .reg-row.spent .reg-used,
@@ -504,6 +503,14 @@
   .setup-mark::before { content: "ⓘ"; }
   .reg-row.account-hover .setup-mark { color: var(--ink-2); }
   .setup-mark:hover, .setup-mark:focus-visible { color: var(--ink); outline: none; }
+  /* Who else is on this account, right of the ⓘ (operator, 2026-12-21): a phone for the
+     mobile login, three letters for each other machine. On an account's first row only.
+     Dashed when the answer is a machine's last word rather than a current read. */
+  .setup-mark.none { visibility: hidden; }
+  .login-marks { display: inline-flex; align-items: center; gap: 3px; height: 13px; margin-left: 2px; vertical-align: top; }
+  .login-mark { color: var(--ink); font: 760 9.5px/1 var(--mono); letter-spacing: 0; }
+  .login-mark.phone { line-height: 0; }
+  .login-mark.stale { color: var(--muted); text-decoration: underline dashed; text-underline-offset: 2px; }
   .setup-card {
     position: fixed; z-index: 40; width: 300px; box-sizing: border-box;
     display: none; padding: 10px 11px; gap: 7px; flex-direction: column;
@@ -573,6 +580,9 @@
   .acct-status { min-height: 30px; color: var(--muted); font: 600 10.5px/1.4 var(--mono); letter-spacing: .04em; }
   .acct-status[data-state="error"] { color: var(--significant); }
   .acct-status[data-state="ok"] { color: var(--codex); }
+  .acct-phone { display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 30px;
+    color: var(--muted); font: 600 11.5px/1.3 var(--sans); }
+  .acct-phone[hidden] { display: none; }
   .acct-actions { display: flex; align-items: center; gap: 8px; margin-top: auto; }
   .acct-actions .spacer { flex: 1; }
   .acct-btn {
@@ -634,8 +644,13 @@
      need: the state column at the head of the row spends the rest */
   .reg-account { width: 7.2ch; }
   /* Anthropic rows get air: wider gaps and a name cell with room for a mark. */
-  .register-column-anthropic .reg-row { gap: 9px; padding: 0 8px 0 6px; }
-  .register-column-anthropic .reg-account { width: 9.4ch; white-space: nowrap; }
+  /* The name cell holds the worst case: a shield, a two-unit countdown, the ⓘ, and the
+     phone, all but the last few pixels of two machines on one account too. Those run into
+     the empty left of the resets cell, so nothing is clipped. */
+  .register-column-anthropic .reg-row { gap: 7px; padding: 0 8px 0 6px; }
+  .register-column-anthropic .reg-name { overflow: visible; }
+  .register-column-anthropic .reg-spend { width: 46px; }
+  .register-column-anthropic .reg-account { width: 9.1ch; white-space: nowrap; }
   /* The providers column gives its slack to Anthropic: tighter gaps, a narrower $ cell. */
   .register-column-providers .reg-row { gap: 3px; }
   .register-column-providers .reg-spend { width: 44px; }
@@ -707,7 +722,7 @@
      demand. A fixed width on every row, blank where it does not apply, so the
      number columns hold their x across every box. */
   .reg-resets {
-    width: 30px; flex: 0 0 auto; text-align: right; white-space: nowrap;
+    width: 22px; flex: 0 0 auto; text-align: right; white-space: nowrap;
     color: var(--reset-bank); font: 720 11.5px/1 var(--mono); font-variant-numeric: tabular-nums;
   }
   .reg-resets .unit { font-size: 9.5px; opacity: .8; margin-left: 1px; }
@@ -1012,6 +1027,11 @@
       <div class="acct-body" id="acct-body"></div>
       <div class="acct-meters" id="acct-meters"></div>
       <div class="acct-setup" id="acct-setup"></div>
+      <div class="acct-phone" id="acct-phone">
+        <span id="acct-phone-now"></span>
+        <button class="acct-btn" id="acct-mobile" type="button"
+                title="Glideslope cannot read a phone. This records which account yours is signed in to.">On my phone</button>
+      </div>
       <div class="acct-status" id="acct-status" role="status" aria-live="polite"></div>
       <div class="acct-actions">
         <button class="acct-btn quiet" id="acct-relogin" type="button">Sign in again</button>
@@ -1174,17 +1194,13 @@ const FRESH_PERCENT = 10;
 const freshWeek = account => (account.limits || []).find(w => w.meter_id === "weekly_all"
   && w.used_percent != null && w.used_percent < FRESH_PERCENT && (w.presumed || !account.stale));
 function stateTagHTML(account) {
-  const away = loginsOf(account).filter(name => name !== LOCAL_SAT);
   const fresh = freshWeek(account);
   const [state, word] = isHere(account) ? ["now", "NOW"]
     : account.next_up ? ["next", "NEXT"]
     : isSpent(account) ? ["out", "OUT"]
     : fresh ? ["fresh", "FRESH"]
-    : away.length ? ["there", away[0].slice(0, 5).toUpperCase()]
     : ["", ""];
-  const title = state === "there" ? `Logged in on ${away.join(", ")}`
-    : state === "fresh" ? `7 day at ${Math.round(fresh.used_percent)}%${fresh.presumed ? " (reset, presumed)" : ""}`
-      + (away.length ? ` · logged in on ${away.join(", ")}` : "")
+  const title = state === "fresh" ? `7 day at ${Math.round(fresh.used_percent)}%${fresh.presumed ? " (reset, presumed)" : ""}`
     : "";
   return `<span class="reg-state" data-state="${state}"`
     + `${title ? ` title="${escapeHTML(title)}"` : ""}>${escapeHTML(word)}</span>`;
@@ -1224,6 +1240,26 @@ const isThere = account => loginsOf(account).some(name => name !== LOCAL_SAT);
    and Grok are always logged in, so marking them says nothing. */
 const hereMark = account => account.provider === "Claude" && isHere(account);
 const thereMark = account => account.provider === "Claude" && isThere(account);
+/* The marks after the ⓘ: every place but this machine that is on the account. */
+const MOBILE = "Mobile";
+const PHONE_SVG = `<svg viewBox="0 0 8 12" width="8" height="12" aria-hidden="true"><rect x=".7" y=".7" width="6.6" height="10.6" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M3 9.4h2" stroke="currentColor" stroke-width="1.1" stroke-linecap="round"/></svg>`;
+const satelliteOf = name => (SNAP.satellites || []).find(s => s.name === name) || {};
+const loginMarksHTML = account => {
+  const names = loginsOf(account).filter(name => name !== LOCAL_SAT);
+  if (!names.length) return "";
+  names.sort((a, b) => (b === MOBILE) - (a === MOBILE));
+  return `<span class="login-marks">` + names.map(name => {
+    const seen = satelliteOf(name), note = (account.login_notes || {})[name];
+    const phone = name === MOBILE && seen.declared;
+    const since = seen.observed_at ? new Date(seen.observed_at).toLocaleString([], {
+      month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+      ...(SNAP.timezone ? { timeZone: SNAP.timezone } : {}) }) : "";
+    const tip = phone ? `Your phone is on ${account.display}, as you set it ${since}`
+      : `${name} is on ${account.display}${note ? `, ${note}` : ""}`;
+    return `<span class="login-mark${phone ? " phone" : ""}${note && !phone ? " stale" : ""}" title="${escapeHTML(tip)}"`
+      + ` aria-label="${escapeHTML(tip)}">${phone ? PHONE_SVG : escapeHTML(name.slice(0, 3).toUpperCase())}</span>`;
+  }).join("") + `</span>`;
+};
 const loginMarks = account => loginsOf(account).map(name =>
   (LOCAL_SAT ? name === LOCAL_SAT : true)
     ? `<span class="active">● ${escapeHTML(name)}</span>`
@@ -2405,6 +2441,12 @@ function fillRegister(register, entries) {
     return `${account.display}: ${r.count} banked reset${r.count === 1 ? "" : "s"}${r.stale ? " (stale: one may have been spent since)" : ""}\n`
       + r.credits.map(c => `${c.left}R · ${c.title} · clears ${c.clears.join(", ") || "—"} · until ${localDay(c.expires_at)}${c.usable ? "" : " · not usable yet"}`).join("\n");
   };
+  const marksShown = new Set();
+  const firstMarks = account => {
+    if (account.provider !== "Claude" || marksShown.has(account.display)) return "";
+    marksShown.add(account.display);
+    return loginMarksHTML(account);
+  };
   const resetsCell = (entry) => {
     const account = entry.account;
     const weeklyRow = entry.window && entry.window.window_minutes === 10080 && !entry.fable && !entry.session;
@@ -2484,9 +2526,10 @@ function fillRegister(register, entries) {
       row.innerHTML = `
         ${entry.account.provider === "Claude" ? stateTagHTML(entry.account) : ""}
         <span class="reg-key">${badgeSVG(entry.account, entry.window, entry.session)}</span>
-        <span class="reg-name">${name}${entry.account.provider === "Claude" && setupGaps(entry.account).length
+        <span class="reg-name">${name}${entry.account.provider !== "Claude" ? "" : setupGaps(entry.account).length
           ? `<span class="setup-mark" role="button" tabindex="0" aria-label="${escapeHTML(
-            `${entry.account.display}: ${setupGaps(entry.account).join(", ")}. Open setup`)}"></span>` : ""}</span>
+            `${entry.account.display}: ${setupGaps(entry.account).join(", ")}. Open setup`)}"></span>`
+          : `<span class="setup-mark none" aria-hidden="true"></span>`}${firstMarks(entry.account)}</span>
         ${resetsCell(entry)}
         ${spendCell(`${entry.account.display}/${entry.window.meter_id}`)}
         <span class="reg-dev num ${state.tone}">${deviation == null ? "—"
@@ -2504,7 +2547,7 @@ function fillRegister(register, entries) {
           + (entry.account.next_up ? `\n→ ${nextUpPhrase(entry.account)}` : "")
           + (gaps.length ? `\nⓘ Not fully set up: ${gaps.join(", ")}` : "");
         row.addEventListener("click", () => openAccountDialog(entry.account));
-        const mark = row.querySelector(".setup-mark");
+        const mark = row.querySelector(".setup-mark:not(.none)");
         if (mark) {
           mark.addEventListener("pointerenter", () => showSetupCard(entry.account, mark));
           mark.addEventListener("pointerleave", hideSetupCard);
@@ -2781,6 +2824,7 @@ const dialogConfirm = document.getElementById("acct-confirm");
 const dialogCancel = document.getElementById("acct-cancel");
 const dialogRelogin = document.getElementById("acct-relogin");
 const dialogMoveAll = document.getElementById("acct-moveall");
+const dialogMobile = document.getElementById("acct-mobile");
 const HOT_PERCENT = 90;
 let dialogAccount = null;
 let dialogMode = null;      // "switch" | "here" | "login"
@@ -2843,14 +2887,16 @@ function setupHTML(account) {
       "The panel's manifest does not declare this account's Use, Log in and Move all actions.")
     : setupLine(true, `Login on ${hereName}`, "Switching here is one click.");
   const where = (account.meter_on || []).join(", ");
+  const quiet = (account.meter_silent || []).join(", ");
+  const lastWord = quiet ? ` ${quiet} isn't answering now; this is what it last said.` : "";
   const meter = sw.meter === true
-    ? setupLine(true, `Meter token on ${where}`, "Its numbers stay live while nobody is logged in to it.")
+    ? setupLine(true, `Meter token on ${where}`, `Its numbers stay live while nobody is logged in to it.${lastWord}`)
     : sw.meter === false
     ? setupLine(false, "No meter token",
-      `Its numbers go stale while nobody is logged in to it. Add one: tools/add-meter-token ${who}`)
+      `Its numbers go stale while nobody is logged in to it. Add one: tools/add-meter-token ${who}.${lastWord}`)
     : sw.meter === "unknown"
-    ? setupLine(null, "Meter token unknown",
-      `${(account.meter_silent || []).join(", ") || "The keeper"} sent no reading this time; it keeps the tokens.`)
+    ? setupLine(null, `Meter token not read: ${quiet || "the keeper"} isn't answering`,
+      "It keeps the tokens and has never said which accounts they cover. This fills in when it answers.")
     : setupLine(null, "No machine keeps meter tokens", "Optional: see Meter tokens in the README.");
   return login + meter;
 }
@@ -2905,6 +2951,13 @@ function openAccountDialog(account) {
   if (!declares(account, confirmKind)) dialogConfirm.disabled = true;
   if (!declares(account, "Log in")) dialogRelogin.hidden = true;
   if (!declares(account, "Move all")) dialogMoveAll.hidden = true;
+  const onPhone = loginsOf(account).includes(MOBILE);
+  const phoneAccount = (SNAP.accounts || []).find(a => loginsOf(a).includes(MOBILE));
+  document.getElementById("acct-phone").hidden = !account.mobile_action;
+  document.getElementById("acct-phone-now").textContent = phoneAccount
+    ? `Your phone is set to ${phoneAccount.display}` : "Your phone's account is not set";
+  dialogMobile.disabled = onPhone;
+  dialogMobile.hidden = false;
   dialog.dataset.open = "true";
   dialogCancel.focus();
 }
@@ -2921,6 +2974,8 @@ function sendAccountAction(kind) {
     const who = dialogAccount.display.toLowerCase();
     setDialogStatus("error", kind === "Use"
       ? `NO HOST HERE — run: claude-account use ${who}`
+      : kind === MOBILE
+      ? `NO HOST HERE — run: glideslope --mobile ${who}`
       : kind === "Move all"
       ? `NO HOST HERE — run: tools/claude-login-pane --default ${who}`
       : `NO HOST HERE — run: tools/claude-login-pane ${who}`);
@@ -2931,7 +2986,8 @@ function sendAccountAction(kind) {
   dialogCancel.disabled = true;
   dialogRelogin.disabled = true;
   dialogMoveAll.disabled = true;
-  setDialogStatus("working", kind === "Use" ? "SWITCHING…" : "OPENING CLAUDE.AI…");
+  dialogMobile.disabled = true;
+  setDialogStatus("working", kind === MOBILE ? "SAVING…" : kind === "Use" ? "SWITCHING…" : "OPENING CLAUDE.AI…");
 }
 function accountActionResult(result) {
   const label = dialogPending;
@@ -2939,23 +2995,27 @@ function accountActionResult(result) {
   dialogCancel.disabled = false;
   dialogRelogin.disabled = false;
   dialogMoveAll.disabled = false;
+  dialogMobile.disabled = false;
   if (!result.ok) {
-    dialogConfirm.disabled = false;
+    dialogConfirm.disabled = !declares(dialogAccount, dialogMode === "switch" ? "Use" : "Log in");
     setDialogStatus("error", `FAILED — ${result.message || "action failed"}`);
     return;
   }
   dialogConfirm.hidden = true;
   dialogRelogin.hidden = true;
   dialogMoveAll.hidden = true;
+  dialogMobile.hidden = true;
   dialogCancel.textContent = "Close";
-  if (label.startsWith("Use ")) {
-    const name = label.slice(4);
-    setDialogStatus("ok", `New sessions now start as ${name}. Updating the board…`);
+  if (label.startsWith("Use ") || label.startsWith(`${MOBILE} `)) {
+    const phone = label.startsWith(`${MOBILE} `);
+    const name = label.slice(phone ? MOBILE.length + 1 : 4);
+    setDialogStatus("ok", phone ? `Your phone is on ${name}. Updating the board…`
+      : `New sessions now start as ${name}. Updating the board…`);
     setTimeout(closeAccountDialog, 1400);
     // The login watcher rebuilds the views within about 20 s; wait for that build.
     refreshBusy = true;
     refreshButton.disabled = true;
-    setRefreshState("working", `SWITCHED TO ${name.toUpperCase()} · UPDATING…`);
+    setRefreshState("working", `${phone ? "PHONE ON" : "SWITCHED TO"} ${name.toUpperCase()} · UPDATING…`);
     waitForRefresh();
   } else {
     const as = label.replace(/^(Move all|Log in) /, "");
@@ -2969,6 +3029,7 @@ dialogConfirm.addEventListener("click", () => {
 });
 dialogRelogin.addEventListener("click", () => sendAccountAction("Log in"));
 dialogMoveAll.addEventListener("click", () => sendAccountAction("Move all"));
+dialogMobile.addEventListener("click", () => sendAccountAction(MOBILE));
 dialogCancel.addEventListener("click", closeAccountDialog);
 dialog.addEventListener("click", event => { if (event.target === dialog) closeAccountDialog(); });
 document.addEventListener("keydown", event => {

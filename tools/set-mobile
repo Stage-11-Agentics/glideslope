@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+#
+# Record which Claude account your phone is signed in to, then redraw the views now.
+#
+#   set-mobile <account|none>
+#
+# No machine can read a phone's login, so it is declared, dated and shown as declared.
+# Built for the popup's "On my phone" button, through a host action ("Mobile <Account>").
+set -euo pipefail
+[ -n "${1:-}" ] || { echo "usage: set-mobile <account|none>" >&2; exit 2; }
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PY=/opt/homebrew/bin/python3
+[ -x "$PY" ] || PY=python3
+"$PY" "$ROOT/glideslope.py" --mobile "$1"
+if ! "$PY" "$ROOT/views/deck-src/build.py" >/dev/null 2>&1; then
+    echo "saved; the views will redraw on the next sample" >&2
+fi
