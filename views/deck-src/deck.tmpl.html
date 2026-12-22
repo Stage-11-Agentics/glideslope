@@ -1375,7 +1375,7 @@ const thereMark = p => p.provider === "Claude" && isThere(p);
 const loginChips = (p, cls = "login-chip") => loginsOf(p).map(s =>
   (LOCAL_SAT ? s === LOCAL_SAT : true)
     ? `<span class="${cls}">● ${esc(s)}</span>`
-    : `<span class="${cls} remote">◦ ${esc(s)}</span>`).join("");
+    : `<span class="${cls} remote"${(p.login_notes || {})[s] ? ` title="${esc(p.login_notes[s])}"` : ""}>◦ ${esc(s)}</span>`).join("");
 /* the gutters are only legible if something says what they mean — once, where
    they first appear, and only naming satellites that actually hold a login */
 function gutterKey() {

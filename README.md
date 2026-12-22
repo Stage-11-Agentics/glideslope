@@ -64,6 +64,8 @@ configuration is one optional file, `~/.glideslope/config.toml`, and every key h
 
 The sampler starts the spend producer by default. When another local writer owns spend production, set `[spend] producer = false` to disable the sampler's producer; the sampler will skip its launch and cadence state.
 
+who is logged in where? the position leads with it: this machine, every satellite, and your phone. a phone can't be read, so tell it once: `glideslope --mobile <account>`. a machine that runs on a setup-token instead of a login is one `token_env` line in the config.
+
 agents on cloud sandboxes, billing your accounts? point `[seats] file` at the JSON list your launcher writes, and the position names who is on a remote seat and which account pays for it: `On remote seats: 6 Grok (Grok) · 1 Claude (Alpha)`. the shape is in [`PROVIDERS.md`](PROVIDERS.md#remote-agent-seats).
 
 ## seeing it.

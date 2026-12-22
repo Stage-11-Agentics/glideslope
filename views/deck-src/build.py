@@ -227,6 +227,10 @@ def build_snapshot(pos: dict) -> dict:
         # fact so nothing downstream has to know about the fleet to work.
         "logins": [str(name) for name in (a.get("logins") or [])],
         "held_on": [str(name) for name in (a.get("held_on") or [])],
+        # What qualifies a name in `logins`: "declared" (the phone), or how long ago a
+        # machine that is not answering was last seen on this account.
+        "login_notes": {str(k): str(v) for k, v in (a.get("login_notes") or {}).items()},
+        "mobile_action": bool(a.get("mobile_action")),
         # Whether a one-click switch to this account can work on this machine, and
         # whether a meter token keeps it readable (the setup ⓘ and its checklist).
         "switch": a.get("switch"),

@@ -26,6 +26,7 @@ If `glideslope` is not on PATH, run it from the clone: `python3 <path-to-clone>/
 | `--skip-seats` | Leave out the remote agent seats line |
 | `--no-switches` | Omit the recent-switch history |
 | `--json` | Machine-readable snapshot, for when you need to compute on the numbers |
+| `--mobile <account>` | Record which account the user's phone is signed in to (`none` forgets it). Run it when they say so |
 | `--pick` | Name the Claude account new sessions on this machine should use |
 
 ## How to read it
@@ -33,7 +34,7 @@ If `glideslope` is not on PATH, run it from the clone: `python3 <path-to-clone>/
 - **◆ mark**: where an even burn to the reset would put used right now. Used above it is ahead of budget. Used below it is banking capacity, which on a flat-fee plan means capacity that expires unused at the reset.
 - **Meter badges**: the letter is the account, the outline is the window. Circle ⃝ weekly all models, triangle ⃤ 5h session, diamond ⃟ weekly Fable.
 - **Fable** is Anthropic's model tier with its own weekly meter. It is often the binding weekly quota. `none` on a Claude row means the plan does not include it.
-- **● name** marks the machine a Claude account is logged into. `◦ name` is a login held elsewhere. Only Claude rows carry it.
+- **● name** marks the machine a Claude account is logged into. `◦ name` is a login held elsewhere; `Mobile` is the phone, which the user declares. `(last seen …)` in the banner is a machine that is not answering. Only Claude rows carry it.
 - **ⓘ Name: note** under Weekly status is a standing note from the config (`[claude] notes`): what sets that account apart. Weigh it before suggesting a switch to or away from that account.
 - **Honesty markers**: `stale` (last-known read), `presumed` (rolled over, nothing could have spent it), `unread` (unknowable), `floor` (the truth is this or higher), `undecided` (a pooled floor below the mark). Never restate one of these as a plain number.
 - **On remote seats**, when present, names the coding agents running on cloud sandboxes and the account each bills: `6 Grok (Grok) · 1 Claude (Alpha)`. Mention it in a position check. That burn is already inside each account's meters, so it says who is spending, never extra usage; never add it to a number. A `stale` part is an old file, not the current fleet: say so.
