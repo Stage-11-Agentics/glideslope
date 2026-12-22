@@ -997,6 +997,7 @@
      The time and the old height are in the title. At 8px and 4px off the text
      it fits the countdown cell's 66px beside the widest weekly countdown. */
   .reset-chip { display: inline-block; margin-left: 4px; line-height: 0; vertical-align: 1px; }
+  .reset-chip.plan { color: var(--ink-2); font: 700 11px/1 var(--mono); }
   .lreset .reset-chip { margin-left: 7px; }
   .reset-chip i { display: inline-block; width: 8px; height: 8px;
     border: .5px solid color-mix(in oklab, var(--acc) 45%, transparent);
@@ -1272,9 +1273,10 @@ function resetChip(w) {
   if (rebasedOf(w) == null || !resets.length) return "";
   const last = resets[resets.length - 1];
   const plans = resetPlanPhrase(last);
-  return `<span class="reset-chip" title="Reset used ${esc(windowTime(Date.parse(last.at), w))}` +
-    `${plans ? ` · ${esc(plans)}` : ""}` +
-    ` · was ${Math.round(Number(last.from_percent))}%"><i></i></span>`;
+  const when = esc(windowTime(Date.parse(last.at), w)), was = Math.round(Number(last.from_percent));
+  return plans
+    ? `<span class="reset-chip plan" title="Plan changed ${when} · ${esc(plans)} · the meter started over from ${was}%">⇄</span>`
+    : `<span class="reset-chip" title="Reset used ${when} · was ${was}%"><i></i></span>`;
 }
 function resetPlanPhrase(event) {
   const from = event && event.from_plan, to = event && event.to_plan;
@@ -3049,7 +3051,7 @@ function render() {
       const plans = resetPlanPhrase(last);
       const label = mk("text", { x: x(e) + 16, y: Math.max(M.t + 10, top + 8),
         "text-anchor": "start", class: "reset-label" },
-        plans ? `RESET · ${plans} · ${windowTime(rebased, w)}` : `RESET · ${windowTime(rebased, w)}`, g);
+        plans ? `PLAN · ${plans} · ${windowTime(rebased, w)}` : `RESET · ${windowTime(rebased, w)}`, g);
       if (x(e) + 16 + label.getComputedTextLength() > M.l + W - 4) {
         label.setAttribute("x", (x(e) - 8).toFixed(1));
         label.setAttribute("text-anchor", "end");
@@ -3445,7 +3447,8 @@ function render() {
           (t.m.lastKnown ? `Last known read, ${fmtDur(observedAge(t.m.p))} ago — plotted where it was observed.<br>` : "") +
           `${t.e.toFixed(1)}% of the window elapsed · ${esc(t.m.w.pct)}% used<br>` +
           (rebasedOf(t.m.w) != null
-            ? `Reset used ${windowTime(rebasedOf(t.m.w), t.m.w)}.<br>` : "") +
+            ? `${resetPlanPhrase((t.m.w.earlyResets || []).at(-1)) ? "Plan changed" : "Reset used"} ${
+              windowTime(rebasedOf(t.m.w), t.m.w)}.<br>` : "") +
           (t.m.session
             ? `A 5 HOUR session is a throttle, not a budget — above the line only means the next hours are slower.`
             : `${capped ? "At the ceiling until reset." : (dev >= 0 ? "Ahead of" : "Trailing") + " the glideslope by " + Math.abs(dev).toFixed(0) + " points."}`))));

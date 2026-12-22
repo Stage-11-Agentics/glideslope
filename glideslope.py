@@ -259,7 +259,9 @@ CLAUDE_PLAN_BY_TIER = {
 }
 # Plan names this store recorded before the rename read as today's, so stored
 # history and live reads agree and a rename is never mistaken for a plan change.
-PLAN_RENAMES = {"Max 20x": "Ultra", "Max 5x": "Max"}
+# Grok's raw tiers were journaled as they came until GROK_PLAN_BY_TIER named them.
+PLAN_RENAMES = {"Max 20x": "Ultra", "Max 5x": "Max",
+                "GrokPro": "SuperGrok", "SuperGrokPro": "SuperGrok Heavy"}
 
 
 def current_plan(name: Any) -> Any:
@@ -297,6 +299,10 @@ GROK_PLAN_BY_TIER = {
     "SuperGrokLite": "SuperGrok Lite",
     "SuperGrokPlus": "SuperGrok Plus",
     "SuperGrokHeavy": "SuperGrok Heavy",
+    # What the user record really says for the $30 and $300 plans (read on both sides of an
+    # upgrade between them, 2026-12-21).
+    "GrokPro": "SuperGrok",
+    "SuperGrokPro": "SuperGrok Heavy",
 }
 GROK_AUTH_JSON = Path.home() / ".grok" / "auth.json"
 GROK_VERSION_JSON = Path.home() / ".grok" / "version.json"
@@ -2289,8 +2295,26 @@ def grok_plan_name(raw: Any) -> str:
 
 GROK_TIER_CACHE = PROVIDER_CACHE_DIR / "grok-tier.json"
 # The plan changes on a purchase, not by the minute: the user record is read at
-# most once in this span, and the hook and the sampler share the answer.
-GROK_TIER_MAX_AGE = dt.timedelta(hours=6)
+# most once in this span, and the hook and the sampler share the answer. A purchase
+# also clears the meter, so a meter that fell inside its period asks again at once.
+GROK_TIER_MAX_AGE = dt.timedelta(hours=1)
+
+
+def _grok_meter_fell(payload: dict[str, Any], now: dt.datetime) -> bool:
+    """Whether this billing read is below the last one in the same period."""
+    cached = cached_provider_read("grok", now)
+    if cached is None:
+        return False
+
+    def reading(raw: Any) -> tuple[Any, float]:
+        config = raw.get("config") if isinstance(raw, dict) else None
+        config = config if isinstance(config, dict) else {}
+        period = config.get("currentPeriod") if isinstance(config.get("currentPeriod"), dict) else {}
+        return (period.get("end") or config.get("billingPeriodEnd"),
+                _grok_percent(config.get("creditUsagePercent")) or 0.0)
+
+    (ends, used), (last_ends, last_used) = reading(payload), reading(cached[0])
+    return bool(ends) and ends == last_ends and used < last_used
 
 
 def _cached_grok_tier(now: dt.datetime, max_age: dt.timedelta | None) -> str | None:
@@ -2332,7 +2356,7 @@ def _attach_grok_subscription(
     if _grok_tier_on(payload):
         return payload
     now = now or utc_now()
-    tier = _cached_grok_tier(now, GROK_TIER_MAX_AGE)
+    tier = None if _grok_meter_fell(payload, now) else _cached_grok_tier(now, GROK_TIER_MAX_AGE)
     if tier:
         return apply_grok_subscription(payload, {"subscriptionTier": tier})
     try:
@@ -2377,7 +2401,7 @@ def query_grok(
             token, user_id, timeout_seconds=timeout_seconds, version=version)
     elif _grok_tier_on(payload):
         return payload
-    elif (tier := _cached_grok_tier(now, GROK_TIER_MAX_AGE)):
+    elif not _grok_meter_fell(payload, now) and (tier := _cached_grok_tier(now, GROK_TIER_MAX_AGE)):
         return apply_grok_subscription(payload, {"subscriptionTier": tier})
     else:
         try:
@@ -2930,6 +2954,8 @@ def roll_forward_windows(accounts: list[dict[str, Any]], now: dt.datetime) -> li
 # falls from well above the floor to the floor, inside one window instance.
 RESET_DROP_POINTS = 15.0     # a fall this large is not rounding or a re-read
 RESET_FLOOR_PERCENT = 5.0    # a reset lands at zero; a few points of fresh burn allowed
+PLAN_CLEAR_POINTS = 2.0      # a fall this small still counts when the plan changed with it
+PLAN_READ_LAG = dt.timedelta(hours=6)  # the plan is read less often than the meter it clears
 RESET_CLOCK_SLACK = dt.timedelta(minutes=5)   # the same window, give or take the provider's jitter
 
 
@@ -2946,9 +2972,17 @@ def detect_early_resets(points: list[tuple[dt.datetime, float]]) -> list[dict[st
     before it, and the percent on either side. The reset happened somewhere
     between the two readings; `at` is the earliest instant this program can
     vouch for.
+
+    A plan change clears the meter too, however little was on it, and the new
+    plan's name can arrive hours after the fall. So a change of plan with no fall of
+    its own is dated to the largest fall to the floor in the PLAN_READ_LAG before it.
     """
     events: list[dict[str, Any]] = []
-    for earlier, later in zip(points, points[1:]):
+    changes: list[tuple[int, str, str]] = []
+    for index, (earlier, later) in enumerate(zip(points, points[1:])):
+        left, right = _sample_plan(earlier), _sample_plan(later)
+        if left and right and left != right:
+            changes.append((index, left, right))
         before, was = earlier[0], float(earlier[1])
         after, now_used = later[0], float(later[1])
         if was - now_used >= RESET_DROP_POINTS and now_used <= RESET_FLOOR_PERCENT:
@@ -2956,12 +2990,27 @@ def detect_early_resets(points: list[tuple[dt.datetime, float]]) -> list[dict[st
                                      "from_percent": was, "to_percent": now_used}
             # A plan on both sides is how an upgrade is told from a plain clear.
             # One side missing means the store has not recorded a plan yet.
-            left, right = _sample_plan(earlier), _sample_plan(later)
             if left and right and left != right:
                 event["from_plan"] = left
                 event["to_plan"] = right
             events.append(event)
-    return events
+    for index, left, right in changes:
+        if any(event["at"] == points[index + 1][0] for event in events):
+            continue  # the fall and the new name came in one reading
+        falls = [(float(points[i][1]) - float(points[i + 1][1]), i) for i in range(index + 1)
+                 if points[index + 1][0] - points[i + 1][0] <= PLAN_READ_LAG
+                 and float(points[i + 1][1]) <= RESET_FLOOR_PERCENT]
+        fall, at = max(falls, default=(0.0, 0))
+        if fall < PLAN_CLEAR_POINTS:
+            continue
+        event = next((event for event in events if event["at"] == points[at + 1][0]), None)
+        if event is None:
+            event = {"at": points[at + 1][0], "last_before": points[at][0],
+                     "from_percent": float(points[at][1]), "to_percent": float(points[at + 1][1])}
+            events.append(event)
+        event.setdefault("from_plan", left)
+        event.setdefault("to_plan", right)
+    return sorted(events, key=lambda event: event["at"])
 
 
 def _sample_plan(point: tuple) -> str | None:
@@ -3881,10 +3930,11 @@ PLAN_PRICE_USD = {
     ("Codex", "20x"): 200.0,
     # Pro $500: https://learn.chatgpt.com/docs/pricing (2026-10-01).
     ("Codex", "Pro $500"): 500.0,
-    # Official card prices, x.ai/pricing. Lite and Heavy are named by the tier
-    # map and left out of the pool until that page prints a dollar amount.
+    # SuperGrok and Plus: official card prices, x.ai/pricing. Heavy: $300 a month on the
+    # operator's bill (2026-12-21), its price since launch. Lite is named and unpriced.
     ("Grok", "SuperGrok"): 30.0,
     ("Grok", "SuperGrok Plus"): 100.0,
+    ("Grok", "SuperGrok Heavy"): 300.0,
     ("Google", "AI Ultra"): 100.0,
 }
 # Kimi is deliberately not pooled (operator, 2026-09-14).

@@ -581,8 +581,8 @@ into one column.
 | | |
 |---|---|
 | Source | `GET https://cli-chat-proxy.grok.com/v1/billing?format=credits` — the weekly percent. This body no longer names the plan |
-| Plan | `GET https://cli-chat-proxy.grok.com/v1/user?include=subscription` → `subscriptionTier`, copied onto the billing payload. `SuperGrokPlus` → SuperGrok Plus, `SuperGrokLite` → SuperGrok Lite, `SuperGrokHeavy` → SuperGrok Heavy. An unknown string is kept. `[grok] plan` is the fallback when neither this read nor a previous cached payload names a tier |
-| Prices | SuperGrok $30/mo and SuperGrok Plus $100/mo (x.ai/pricing, 2026-10-01), the weights in `PLAN_PRICE_USD`. Lite and Heavy are named and left out of the pool until that page prints a dollar amount |
+| Plan | `GET https://cli-chat-proxy.grok.com/v1/user?include=subscription` → `subscriptionTier`, copied onto the billing payload. `SuperGrokPlus` → SuperGrok Plus, `SuperGrokLite` → SuperGrok Lite, `SuperGrokHeavy` → SuperGrok Heavy. The record itself says `GrokPro` for the $30 SuperGrok and `SuperGrokPro` for the $300 Heavy (read either side of an upgrade, 2026-12-21). An unknown string is kept. `[grok] plan` is the fallback when neither this read nor a previous cached payload names a tier |
+| Prices | SuperGrok $30/mo and SuperGrok Plus $100/mo (x.ai/pricing, 2026-10-01), and SuperGrok Heavy $300/mo (operator's bill, 2026-12-21), the weights in `PLAN_PRICE_USD`. Lite is named and left out of the pool |
 | Auth | Grok Build OIDC session in `~/.grok/auth.json`. Access token under `key`; refresh in place when expired. The user GET uses the same token as billing |
 | Windows | plan quota (7d cycle, `USAGE_PERIOD_TYPE_WEEKLY`) → `weekly_all`. No 5h session is published today |
 | Units | `creditUsagePercent`, 0–100. The body is proto3 JSON, which omits zero values: a missing percent beside a named period reads as 0% (a fresh period arrives with no percent and no `productUsage`, seen 2026-10-06). Missing with no period is rejected |
@@ -636,11 +636,11 @@ refresh is not clobbered.
 prefers that file when it is under 90 seconds old, then falls back to a live
 billing GET. The hook prints nothing on stdout (Stop stdout is a decision) and always
 exits 0. The hook and the sampler share one tier cache, so a Stop event costs one
-billing GET, and the user record is fetched at most once every six hours.
+billing GET, and the user record is fetched at most once an hour, plus once whenever the meter falls inside its period, which is what a plan change does.
 
 **The tier is attached, and a miss does not fail the percent.** When the
 billing payload has no `subscriptionTier`, `query_grok` reuses the tier in
-`<store>/provider-cache/grok-tier.json` while it is under six hours old, and
+`<store>/provider-cache/grok-tier.json` while it is under an hour old, and
 otherwise makes one user GET and refreshes that file. Only the field is copied
 onto the payload that gets cached. A user-record failure
 keeps the percent. If a previous cached Grok payload already named a tier, that
@@ -652,7 +652,9 @@ session settings cache and the JWT `tier` claim are not the plan.
 was wearing (`SuperGrok Plus`, not the raw `SuperGrokPlus`). Rows from before
 the column are NULL and are not backfilled. An early reset records `from_plan`
 and `to_plan` only when both sides are non-empty and differ, and the plot and
-the reset banner say so. A clear whose samples have no plan stays a plain RESET.
+the reset banner say so: a plan change is drawn as a plan change (`⇄`), not as a
+reset someone spent. When the new name arrives after the fall, the change is dated to
+the largest fall to the floor in the six hours before it, however small. A clear whose samples have no plan stays a plain RESET.
 
 **Not the developer API.** Console prepaid credits, RPS/TPM tiers, and
 `XAI_API_KEY` are a different meter. Glideslope reads the weekly compute pool.
