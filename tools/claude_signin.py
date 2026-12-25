@@ -59,7 +59,7 @@ def target(account: str, default: bool) -> tuple[str, str | None, str, ca.Home]:
     ca.CALL_SIGNS.update(ca.call_signs_by_login())
     roster = ca.roster_read()
     try:
-        login = ca.resolve_exact_login(account, roster)
+        login = ca.resolve_signin_login(account, roster)
     except RuntimeError as exc:
         raise SystemExit(str(exc)) from None
     email = ca.split_login(login)[0] or None

@@ -637,6 +637,28 @@ class MeterTokenTests(MeterCase):
         with self.assertRaises(RuntimeError):  # never the other plan under that email
             self.tool.resolve_exact_login("sibling")
 
+    def test_an_account_never_signed_in_is_noted_by_email_and_signs_in_by_it(self):
+        self.run_cmd(self.tool.cmd_note, ["new@example.com", "--alias", "fresh"], None)
+        roster = self.tool.roster_read()
+        self.assertNotIn("org_uuid", roster["fresh"])
+        with self.assertRaises(RuntimeError):  # everything but a sign-in still needs the organization
+            self.tool.resolve_exact_login("fresh")
+        self.assertEqual(self.tool.resolve_signin_login("fresh"), "new@example.com")
+        self.assertEqual(self.tool.resolve_signin_login("lab"), "lab@example.com#org-lab")
+        self.assertEqual(self.tool.roster_note({"emailAddress": "new@example.com",
+                                                "organizationUuid": "org-new"}), "fresh")
+        self.assertEqual(self.tool.resolve_exact_login("fresh"), "new@example.com#org-new")
+
+    def test_an_email_the_roster_knows_is_never_noted_or_signed_in_without_its_organization(self):
+        _, _, code = self.run_cmd(self.tool.cmd_note, ["lab@example.com", "--alias", "again"], None)
+        self.assertTrue(code)
+        self.assertNotIn("again", self.tool.roster_read())
+        roster = self.tool.roster_read()
+        roster["sibling"] = {"email": "lab@example.com"}
+        self.tool.roster_write(roster)
+        with self.assertRaises(RuntimeError):  # it could land as the other plan
+            self.tool.resolve_signin_login("sibling")
+
     def test_status_says_which_accounts_a_meter_token_covers(self):
         out, _, _ = self.run_cmd(self.tool.cmd_status, ["--json"], lambda token, **_: None)
         self.assertNotIn("meter_token", json.loads(out)["lab"])  # no tokens here: no claim either way

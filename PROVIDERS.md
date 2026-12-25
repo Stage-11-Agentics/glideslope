@@ -359,7 +359,9 @@ absent claim is unknown, never zero; a Haiku fallback has no `7d_oi`.
 approving browser decides the account, so neither is evidence. The roster's `org_uuid` is
 learned from Claude Code's own login record (`oauthAccount.organizationUuid`) whenever a home
 holds that account; for an account no home here holds, `claude-account note <email> --org
-<id>` records it, and a later login that disagrees corrects it with a warning. A token whose
+<id>` records it, and a later login that disagrees corrects it with a warning. An account nobody
+has signed in anywhere has no known organization: `claude-account note <email>` lists it as **not
+read**, and its first sign-in fills the organization in. A token whose
 org the roster does not know is reported and its reading dropped. A token whose file name
 names one account and bills another is reported by name.
 
