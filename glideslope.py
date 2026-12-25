@@ -4173,6 +4173,12 @@ def render_weekly_summary(
             last_claude = len(rows) - 1
             continue
         weekly = _weekly_all(account)
+        if claude and not account.get("limits"):
+            # Known but never read anywhere: named, with nothing claimed about it.
+            rows.append((_elsewhere_name(f"Claude · {account['display']} · not read", color=color),
+                         "—", "—", "—", "—"))
+            last_claude = len(rows) - 1
+            continue
         if not weekly:
             continue
         name = f"Claude · {account['display']}" if claude else f"{account['display']}"

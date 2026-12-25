@@ -55,6 +55,7 @@ Commands
     which                    the account new sessions go to, and where it is logged in
     save [alias]             record every logged-in account's identity in the roster
     note <email> --org <id>  record an account's identity with no login here [--alias name]
+                             (no --org: an account never signed in anywhere; its first sign-in fills it in)
     remove <alias>           drop an account from the roster
     whose [file...] [--expect <account>] [--json]
                              which account a setup-token bills, verified by its org ID, and
@@ -410,6 +411,23 @@ def resolve_exact_login(name: str, roster: dict | None = None) -> str:
     raise RuntimeError(f"{email} holds {len(found)} accounts ("
                        + ", ".join(label_for(login, roster) for login in found)
                        + "); name one by its call-sign")
+
+
+def resolve_signin_login(name: str, roster: dict | None = None) -> str:
+    """resolve_exact_login, for a browser sign-in: an account never signed in may go by its email.
+
+    Its organization is unknown until a first sign-in names it. The bare email stands in only
+    when the account is the one roster entry under that email, so it can name no other plan.
+    """
+    roster = roster_read() if roster is None else roster
+    try:
+        return resolve_exact_login(name, roster)
+    except RuntimeError:
+        email, org = split_login(resolve_login(name, roster))
+        under = [e for e in roster.values() if str(e.get("email") or "").lower() == email]
+        if email and not org and len(under) == 1 and not under[0].get("org_uuid"):
+            return email
+        raise
 
 
 def link_profile(profile_dir: Path) -> list[str]:
@@ -1561,14 +1579,27 @@ def cmd_note(args: list[str]) -> None:
     Evidence, not a guess: take the org ID from that account's own login record
     (`claude auth status --json` in a home holding it) or from `whose` on a token whose
     account is otherwise established. A later login here corrects a wrong note, loudly.
+    With no --org the account is one nobody has signed in yet: only an email the roster does
+    not know is taken, and the first sign-in records the organization.
     """
     org, rest = _flag(args, "--org")
     alias, rest = _flag(rest, "--alias")
     email = rest[0].strip().lower() if rest and "@" in rest[0] else None
-    if not email or not org:
+    if not email:
         die("usage: claude-account note <email> --org <organization-uuid> [--alias <alias>]")
-    org = org.strip().lower()
     roster = roster_read()
+    if not org:
+        if any(str(e.get("email") or "").lower() == email for e in roster.values()):
+            die(f"{email} is already in the roster; name its organization with --org <organization-uuid>")
+        alias = alias or new_alias(email, None, roster)
+        if alias in roster:
+            die(f"alias '{alias}' already names {roster[alias].get('email')}; pass --alias")
+        roster[alias] = {"email": email, "first_seen": datetime.now(timezone.utc).isoformat()}
+        roster_write(roster)
+        print(f"{C['green']}noted{C['off']} {email} as '{alias}', never signed in "
+              f"{C['dim']}(its first sign-in records the organization){C['off']}")
+        return
+    org = org.strip().lower()
     alias = alias or alias_for(login_id(email, org), roster) or new_alias(email, org, roster)
     holders = [a for a in aliases_for_org(org, roster) if roster[a].get("email", "").lower() != email]
     if holders:

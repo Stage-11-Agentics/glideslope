@@ -2385,9 +2385,12 @@ function renderPlot() {
   applySelection(selectedMark);
 }
 
+/* A Claude account no window was ever read for: known, never signed in anywhere. */
+const neverRead = account => account.provider === "Claude" && !account.dormant && !(account.limits || []).length;
 function fillRegister(register, entries) {
-  const dormantAccounts = SNAP.accounts.filter(a => a.dormant);
-  if (!entries.length && !dormantAccounts.length) {
+  // The rows with no window of their own: never-read accounts, then dormant ones.
+  const windowless = [...SNAP.accounts.filter(neverRead), ...SNAP.accounts.filter(a => a.dormant)];
+  if (!entries.length && !windowless.length) {
     register.style.gridTemplateRows = "none";
     register.innerHTML = `<div class="plot-empty">No window has been read yet.</div>`;
     return;
@@ -2411,10 +2414,11 @@ function fillRegister(register, entries) {
   // A dormant account is never plotted, so it has no plot entry — but the
   // register is a family roll-call, and dropping it from that list would
   // read as "forgot it exists" rather than "nothing left to say about it."
-  for (const account of dormantAccounts) {
+  // A never-read account is listed for the other reason: its row is the way to sign it in.
+  for (const account of windowless) {
     const family = familyFor(account.provider);
     if (!groups.has(family)) groups.set(family, []);
-    groups.get(family).push({ account, dormant: true });
+    groups.get(family).push({ account, windowless: true });
   }
   /* Every register row carries what that meter's own current window would cost at
      list API prices (the optional spend ledger): the 7 DAY row its week, the F row the Fable share of
@@ -2513,24 +2517,31 @@ function fillRegister(register, entries) {
     const rows = document.createElement("div");
     rows.className = "family-rows";
     for (const entry of familyEntries) {
-      if (entry.dormant) {
+      if (entry.windowless) {
+        const unread = neverRead(entry.account), word = unread ? "not read" : "dormant";
         const drow = document.createElement("div");
-        drow.className = "reg-row dormant";
-        drow.dataset.mark = `${entry.account.display}/dormant`;
+        drow.className = `reg-row ${unread ? "never-read switchable" : "dormant"}`;
+        drow.dataset.mark = `${entry.account.display}/${unread ? "never-read" : "dormant"}`;
         drow.dataset.provider = entry.account.provider;
         drow.dataset.account = entry.account.display;
-        drow.dataset.dormant = "true";
+        if (!unread) drow.dataset.dormant = "true";
         drow.dataset.class = "weekly";
         drow.style.setProperty("--acc", colorFor(entry.account.display));
         drow.innerHTML = `
           ${entry.account.provider === "Claude" ? `<span class="reg-state" data-state=""></span>` : ""}
           <span class="reg-key"></span>
           <span class="reg-name"><span class="reg-account">${escapeHTML(entry.account.display)}</span>
-            <span class="dormant-tag">dormant</span><span class="reg-clock">—</span></span>
+            <span class="dormant-tag">${word}</span><span class="reg-clock">—</span></span>
           <span class="reg-resets none"></span>
           <span class="reg-spend num">—</span>
           <span class="reg-dev num">—</span>
           <span class="reg-used num">—</span>`;
+        if (unread) {
+          drow.title = `${entry.account.display} has never been read: click to sign it in`;
+          drow.addEventListener("click", () => openAccountDialog(entry.account));
+          drow.addEventListener("pointerenter", () => hoverAccount(entry.account));
+          drow.addEventListener("pointerleave", () => hoverAccount(null));
+        }
         rows.appendChild(drow);
         continue;
       }
